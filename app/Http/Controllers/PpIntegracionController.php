@@ -60,6 +60,8 @@ class PpIntegracionController extends Controller
         return Inertia::render('IntegracionPP/Index', [
             'conexion_ok' => $resultadoConvocatorias['ok'],
             'conexion_error' => $resultadoConvocatorias['error'] ?? null,
+            'conexion_endpoint' => $resultadoConvocatorias['endpoint'] ?? config('services.green_pp.base_url') . '/convocatorias',
+            'conexion_status' => $resultadoConvocatorias['http_status'] ?? null,
             'convocatorias' => $convocatorias,
             'proyectos_sincronizados' => $proyectosSincronizados,
             'logs' => $logs,

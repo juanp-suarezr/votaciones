@@ -75,13 +75,18 @@ class GreenPpService
             if ($response->successful()) {
                 return [
                     'ok' => true,
+                    'endpoint' => $endpoint,
+                    'http_status' => $response->status(),
                     'data' => $response->json('data', []),
                 ];
             }
 
+            $remoteMsg = $response->json('message') ?? $response->body();
             return [
                 'ok' => false,
-                'error' => $response->json('message') ?? "Error HTTP {$response->status()}",
+                'endpoint' => $endpoint,
+                'http_status' => $response->status(),
+                'error' => "[HTTP {$response->status()}] Respuesta del servidor remoto ({$endpoint}): {$remoteMsg}",
                 'data' => [],
             ];
         } catch (\Throwable $th) {
@@ -99,7 +104,9 @@ class GreenPpService
 
             return [
                 'ok' => false,
-                'error' => $th->getMessage(),
+                'endpoint' => $endpoint,
+                'http_status' => 0,
+                'error' => "Fallo de conexión hacia {$endpoint}: " . $th->getMessage(),
                 'data' => [],
             ];
         }
@@ -130,13 +137,18 @@ class GreenPpService
             if ($response->successful()) {
                 return [
                     'ok' => true,
+                    'endpoint' => $endpoint,
+                    'http_status' => $response->status(),
                     'data' => $response->json('data', []),
                 ];
             }
 
+            $remoteMsg = $response->json('message') ?? $response->body();
             return [
                 'ok' => false,
-                'error' => $response->json('message') ?? "Error HTTP {$response->status()}",
+                'endpoint' => $endpoint,
+                'http_status' => $response->status(),
+                'error' => "[HTTP {$response->status()}] Respuesta del servidor remoto ({$endpoint}): {$remoteMsg}",
                 'data' => null,
             ];
         } catch (\Throwable $th) {
@@ -152,7 +164,9 @@ class GreenPpService
 
             return [
                 'ok' => false,
-                'error' => $th->getMessage(),
+                'endpoint' => $endpoint,
+                'http_status' => 0,
+                'error' => "Fallo de conexión hacia {$endpoint}: " . $th->getMessage(),
                 'data' => null,
             ];
         }

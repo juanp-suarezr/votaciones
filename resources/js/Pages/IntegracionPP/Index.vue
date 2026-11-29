@@ -35,12 +35,15 @@
                   conexion_ok ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                 ]"
               >
-                {{ conexion_ok ? 'Conectado a GREEN' : 'Sin Conexión' }}
+                {{ conexion_ok ? 'Conectado a GREEN' : 'Sin Conexión (HTTP ' + (conexion_status || '404') + ')' }}
               </span>
             </div>
-            <div class="text-[11px] text-slate-400 font-mono">
-              <div>Base: {{ config.base_url }}</div>
-              <div>Token: {{ config.token_resumen }}</div>
+            <div class="text-[11px] text-slate-300 font-mono space-y-1">
+              <div><span class="text-slate-400">URL Consultada:</span> <span class="text-amber-300 font-semibold break-all">{{ conexion_endpoint || (config.base_url + '/convocatorias') }}</span></div>
+              <div><span class="text-slate-400">Token:</span> {{ config.token_resumen }}</div>
+              <div v-if="conexion_error" class="text-rose-300 text-[10px] break-all pt-1 border-t border-white/10">
+                <span class="font-bold text-rose-200">Respuesta remota:</span> {{ conexion_error }}
+              </div>
             </div>
           </div>
         </div>
@@ -507,6 +510,8 @@ import {
 const props = defineProps({
   conexion_ok: Boolean,
   conexion_error: String,
+  conexion_endpoint: String,
+  conexion_status: Number,
   convocatorias: Array,
   proyectos_sincronizados: Object,
   logs: Object,
