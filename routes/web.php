@@ -538,4 +538,23 @@ Route::group(['middleware' => ['auth']], function () {
 
 
 
+// Respaldo para servir archivos públicos de storage/app/public en hostings donde LiteSpeed/Apache no sigue el symlink
+Route::get('/storage/{path}', function (string $path) {
+    $cleanPath = ltrim(str_replace(['\\', "\0"], ['/', ''], $path), '/');
+    if ($cleanPath === '' || str_contains($cleanPath, '..')) {
+        abort(404);
+    }
+
+    $baseDir = realpath(storage_path('app/public'));
+    $fullPath = realpath(storage_path('app/public/' . $cleanPath));
+
+    if (!$baseDir || !$fullPath || !str_starts_with($fullPath, $baseDir . DIRECTORY_SEPARATOR) || !is_file($fullPath)) {
+        abort(404);
+    }
+
+    return response()->file($fullPath, [
+        'Cache-Control' => 'public, max-age=86400',
+    ]);
+})->where('path', '.*')->name('storage.fallback');
+
 require __DIR__ . '/auth.php';
