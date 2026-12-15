@@ -98,9 +98,9 @@
                     <div
                         v-if="
                             ev.votantes[0].estado == 'Activo' &&
-                            !ev.tipos.includes('withBanner') &&
+                            !esEventoConBanner(ev) &&
                             (ev.hash_proyectos_count > 0 ||
-                                !ev.tipos.includes('Proyecto'))
+                                !esEventoProyecto(ev))
                         "
                         class="border-2 border-gray-400 px-1 py-2 border-dashed flex flex-wrap"
                     >
@@ -122,7 +122,7 @@
                             >
                                 Usted ha votado por
                                 {{
-                                    ev.tipos.includes("Proyecto")
+                                    esEventoProyecto(ev)
                                         ? (() => {
                                               const voto = votos.find(
                                                   (item) =>
@@ -193,20 +193,20 @@
                         id="driver2"
                         v-if="
                             ev.votantes[0].estado == 'Activo' &&
-                            ev.tipos.includes('withBanner') &&
+                            esEventoConBanner(ev) &&
                             (ev.hash_proyectos_count > 0 ||
-                                !ev.tipos.includes('Proyecto'))
+                                !esEventoProyecto(ev))
                         "
                         class="border-2 border-gray-400 px-1 py-2 border-dashed flex flex-wrap"
                     >
                         <Tag
-                            v-if="ev.votantes[0].subtipo"
+                            v-if="ev.votantes[0].subtipo || $page.props.user?.info?.comuna"
                             :value="
                                 'Comuna/Corregimiento: ' +
                                 getComuna(
-                                    ev.votantes.length != 0
+                                    (ev.votantes.length != 0 && ev.votantes[0].subtipo)
                                         ? ev.votantes[0].subtipo
-                                        : ''
+                                        : ($page.props.user?.info?.comuna || '')
                                 )
                             "
                             class="!bg-primary text-[8px] sm:text-sm !text-white w-full flex p-2 z-10"
@@ -220,15 +220,15 @@
                                 ev.estado == 'Activo'
                                     ? route('votos.index', {
                                           evento: ev.id,
-                                          tipo_evento: ev.tipos,
+                                          tipo_evento: ev.tipos || (esEventoProyecto(ev) ? 'Proyecto|Presupuesto Participativo|withBanner' : ''),
                                           tipo_user:
                                               ev.votantes.length != 0
                                                   ? ev.votantes[0].tipo
                                                   : '',
                                           subtipo_user:
-                                              ev.votantes.length != 0
+                                              (ev.votantes.length != 0 && ev.votantes[0].subtipo)
                                                   ? ev.votantes[0].subtipo
-                                                  : '',
+                                                  : ($page.props.user?.info?.comuna || ''),
                                       })
                                     : null
                             "
@@ -240,6 +240,7 @@
                                             (ev.is_hijo ? ev.id_padre : ev.id)
                                     )
                                 "
+                                @error="onBannerError"
                                 alt="Imagen de evento"
                                 class="w-full h-full object-cover"
                                 :class="{
@@ -268,7 +269,7 @@
                             >
                                 Usted ha votado por
                                 {{
-                                    ev.tipos.includes("Proyecto")
+                                    esEventoProyecto(ev)
                                         ? (() => {
                                               const voto = votos.find(
                                                   (item) =>
@@ -311,7 +312,7 @@
                             v-if="
                                 votos.find(
                                     (item) => item.id_eventos == ev.id
-                                ) && ev.tipos.includes('Proyecto')
+                                ) && esEventoProyecto(ev)
                             "
                             class="sm:text-2xl text-base text-gray-800 mt-4"
                         >
@@ -336,15 +337,15 @@
                             :href="
                                 route('votos.index', {
                                     evento: ev.id,
-                                    tipo_evento: ev.tipos,
+                                    tipo_evento: ev.tipos || (esEventoProyecto(ev) ? 'Proyecto|Presupuesto Participativo|withBanner' : ''),
                                     tipo_user:
                                         ev.votantes.length != 0
                                             ? ev.votantes[0].tipo
                                             : '',
                                     subtipo_user:
-                                        ev.votantes.length != 0
+                                        (ev.votantes.length != 0 && ev.votantes[0].subtipo)
                                             ? ev.votantes[0].subtipo
-                                            : '',
+                                            : ($page.props.user?.info?.comuna || ''),
                                 })
                             "
                         >
@@ -388,7 +389,7 @@
                             >
                                 Usted ha votado por
                                 {{
-                                    ev.tipos.includes("Proyecto")
+                                    esEventoProyecto(ev)
                                         ? (() => {
                                               const voto = votos.find(
                                                   (item) =>
@@ -879,14 +880,19 @@ onMounted(() => {
     let cerradosHijos = [];
 
     //EVENTOS PENDIENTES LOGICA
-    pendientesHijos = props.eventos.filter(
+    const listaEventos = Array.isArray(props.eventos)
+        ? props.eventos
+        : Object.values(props.eventos || {});
+
+    pendientesHijos = listaEventos.filter(
         (item) =>
             item.estado != "Cerrado" &&
             item.votantes.length > 0 &&
+            item.evento_padre != 1 &&
             (!item.eventos_hijos || item.eventos_hijos.length === 0)
     );
 
-    props.eventos.forEach((eventoPadre) => {
+    listaEventos.forEach((eventoPadre) => {
         // Si tiene hijos
         if (
             eventoPadre.estado != "Cerrado" &&
@@ -909,19 +915,31 @@ onMounted(() => {
         }
     });
 
-    eventosPendientes.value = pendientesHijos;
+    const dedupEventos = (lista) => {
+        const mapa = new Map();
+        lista.forEach((ev) => {
+            const previo = mapa.get(ev.id);
+            if (!previo || (!previo.is_hijo && ev.is_hijo)) {
+                mapa.set(ev.id, ev);
+            }
+        });
+        return Array.from(mapa.values());
+    };
+
+    eventosPendientes.value = dedupEventos(pendientesHijos);
 
     //EVENTOS CERRADOS LOGICA
     // Si no hay hijos, muestra los eventos que no son padres
 
-    pendientesHijos = props.eventos.filter(
+    cerradosHijos = listaEventos.filter(
         (item) =>
             item.estado == "Cerrado" &&
             item.votantes.length > 0 &&
+            item.evento_padre != 1 &&
             (!item.eventos_hijos || item.eventos_hijos.length === 0)
     );
     // Recorre los eventos padres para encontrar y agregar sus hijos
-    props.eventos.forEach((eventoPadre) => {
+    listaEventos.forEach((eventoPadre) => {
         // Si tiene hijos
         if (
             eventoPadre.estado == "Cerrado" &&
@@ -944,7 +962,7 @@ onMounted(() => {
         }
     });
 
-    eventosCerrados.value = cerradosHijos;
+    eventosCerrados.value = dedupEventos(cerradosHijos);
 
     chartData.value = setChartData();
     chartOptions.value = setChartOptions();
@@ -1004,8 +1022,34 @@ const showVotosXtipo = () => {
         .map((label) => label.trim());
 };
 
+//helpers presupuesto participativo / banner
+const esEventoProyecto = (ev) => {
+    const tiposStr = String(ev?.tipos || "").toLowerCase();
+    return (
+        tiposStr.includes("proyecto") ||
+        tiposStr.includes("presupuesto participativo") ||
+        Boolean(ev?.is_hijo)
+    );
+};
+
+const esEventoConBanner = (ev) => {
+    const tiposStr = String(ev?.tipos || "").toLowerCase();
+    return (
+        tiposStr.includes("withbanner") ||
+        tiposStr.includes("presupuesto participativo") ||
+        Boolean(ev?.is_hijo)
+    );
+};
+
 //get img banners
-const getBannerImg = (url) => `assets/img/banners/${url}.webp`;
+const getBannerImg = (url) => `/assets/img/banners/${url}.webp`;
+
+const onBannerError = (e) => {
+    if (!e.target.dataset.fallbackApplied) {
+        e.target.dataset.fallbackApplied = "1";
+        e.target.src = "/assets/img/banners/banner_15.webp";
+    }
+};
 
 //get comuna name
 const getComuna = (idComuna) => {

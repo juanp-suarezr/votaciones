@@ -66,10 +66,11 @@ class Tipo_proyectos extends Model
 
         $imagenesOtrosTipos = self::whereNotNull('imagen')
             ->where('imagen', '!=', '')
+            ->where('imagen', '!=', 'NA')
             ->get(['id', 'nombre', 'imagen'])
             ->filter(fn ($tipo) => !self::esPresupuestoParticipativo($tipo->nombre))
             ->pluck('imagen')
-            ->filter(fn ($img) => is_string($img) && trim($img) !== '')
+            ->filter(fn ($img) => is_string($img) && trim($img) !== '' && strtoupper(trim($img)) !== 'NA')
             ->unique()
             ->values()
             ->all();

@@ -44,7 +44,13 @@ class VotosController extends Controller
             ])->with('success', 'Recurso almacenado exitosamente');
         };
 
-        if (strpos(RequestFacade::input('tipo_evento'), 'Delegados') !== false) {
+        $eventoId = RequestFacade::input('evento');
+        $eventoModel = $eventoId ? Eventos::find($eventoId) : null;
+        $tipoEventoParam = (string) RequestFacade::input('tipo_evento', '');
+        $tiposEventoDb = (string) ($eventoModel?->tipos ?? '');
+        $tiposCombinados = trim($tipoEventoParam . '|' . $tiposEventoDb);
+
+        if (stripos($tiposCombinados, 'Delegados') !== false) {
             return Inertia::render(
 
                 'Votos/VotosDelegados',
@@ -78,19 +84,31 @@ class VotosController extends Controller
                 ]
 
             );
-        } else if (strpos(RequestFacade::input('tipo_evento'), 'Proyecto') !== false) {
+        } else if (
+            stripos($tiposCombinados, 'Proyecto') !== false
+            || stripos($tiposCombinados, 'Presupuesto Participativo') !== false
+            || ($eventoId && Hash_proyectos::where('id_evento', $eventoId)->exists())
+        ) {
+
+            $subtipoUser = RequestFacade::input('subtipo_user');
+            if ((empty($subtipoUser) || (int) $subtipoUser === 0) && !empty($infoVotante) && isset($infoVotante[0])) {
+                $subtipoUser = $infoVotante[0]->comuna ?: Hash_votantes::where('id_votante', $infoVotante[0]->id)
+                    ->where('subtipo', '>', 0)
+                    ->value('subtipo');
+            }
 
             $proyectosVotacion = Hash_proyectos::query()
-                ->when(RequestFacade::input('evento') || RequestFacade::input('subtipo_user'), function ($query) {
-                    $evento = RequestFacade::input('evento');
-                    $subtipo_user = RequestFacade::input('subtipo_user');
-
-                    $query->where('id_evento', $evento)
-                    ->whereHas('proyecto', function ($query) use ($subtipo_user) {
-                        $query->where('subtipo', 'like', '%' . $subtipo_user . '%')
-                            ->where('estado', 1);
-                    });
-                })->with('proyecto.tipo_proyecto')->get();
+                ->when($eventoId, function ($query) use ($eventoId) {
+                    $query->where('id_evento', $eventoId);
+                })
+                ->whereHas('proyecto', function ($query) use ($subtipoUser) {
+                    $query->where('estado', 1);
+                    if (!empty($subtipoUser) && (int) $subtipoUser > 0) {
+                        $query->where('subtipo', (int) $subtipoUser);
+                    }
+                })
+                ->with('proyecto.tipo_proyecto')
+                ->get();
 
             Tipo_proyectos::asignarImagenesAleatoriasPruebas($proyectosVotacion);
 
@@ -105,15 +123,12 @@ class VotosController extends Controller
 
                     'votante' => $infoVotante,
                     'last_vote' => RequestFacade::input('last_vote'),
-                    'evento' => Eventos::find(RequestFacade::input('evento'))->nombre,
+                    'evento' => $eventoModel?->nombre,
 
                 ]
 
             );
         };
-
-        $eventoId = RequestFacade::input('evento');
-        $eventoModel = $eventoId ? Eventos::find($eventoId) : null;
 
         // 1. Primer filtro: tipos configurados en el Evento
         $tiposEvento = [];
@@ -216,8 +231,12 @@ class VotosController extends Controller
 
                 $query->where('id_evento', $evento)
                 ->whereHas('proyecto', function ($query) use ($subtipo_user) {
-                    $query->where('subtipo', 'like', '%' . $subtipo_user . '%')
-                        ->where('estado', 1);
+                    $query->where('estado', 1);
+                    if (!empty($subtipo_user) && is_numeric($subtipo_user)) {
+                        $query->where('subtipo', (int) $subtipo_user);
+                    } elseif (!empty($subtipo_user)) {
+                        $query->where('subtipo', 'like', '%' . $subtipo_user . '%');
+                    }
                 });
             })->with('proyecto.tipo_proyecto')->get();
 

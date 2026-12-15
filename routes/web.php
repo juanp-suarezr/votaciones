@@ -216,33 +216,50 @@ Route::get('/dashboard', function () {
             ->pluck('id')
             ->toArray();
 
-        if (Auth::user()->email == 'ppt') {
-            
-        
+        $comuna_usuario = Auth::user()->votantes->comuna ?: null;
+        if (!$comuna_usuario) {
+            $comuna_usuario = $info_votante
+                ->pluck('subtipo')
+                ->first(fn ($s) => !empty($s) && (int) $s > 0);
+        }
 
-        $comuna_usuario = Auth::user()->votantes->comuna ?? null;
-
-        $eventos = Eventos::whereNot('nombre', '=', 'Admin')
-            ->with(['votantes' => function ($query) {
-                $query->where('id_votante', Auth::user()->votantes->id);
-            }, 'eventos_hijos.eventos' => function ($q) use ($comuna_usuario) {
-                $q->withCount('hash_proyectos') // trae hash_proyectos_count en cada hijo
-                    ->whereHas('hash_proyectos.proyecto', function ($q2) use ($comuna_usuario) {
+        $eventosQuery = Eventos::whereNot('nombre', '=', 'Admin')
+            ->withCount(['hash_proyectos' => function ($q) use ($comuna_usuario) {
+                $q->whereHas('proyecto', function ($q2) use ($comuna_usuario) {
+                    $q2->where('estado', 1);
+                    if ($comuna_usuario) {
                         $q2->where('subtipo', $comuna_usuario);
-                    });
+                    }
+                });
             }])
-            ->get()
-            ->filter(function ($evento) use ($info_votante, $comunas_activas, $comuna_usuario) {
+            ->with([
+                'votantes' => function ($query) {
+                    $query->where('id_votante', Auth::user()->votantes->id);
+                },
+                'eventos_hijos.eventos' => function ($q) use ($comuna_usuario) {
+                    $q->withCount(['hash_proyectos' => function ($qCount) use ($comuna_usuario) {
+                        $qCount->whereHas('proyecto', function ($q2) use ($comuna_usuario) {
+                            $q2->where('estado', 1);
+                            if ($comuna_usuario) {
+                                $q2->where('subtipo', $comuna_usuario);
+                            }
+                        });
+                    }])->whereHas('hash_proyectos.proyecto', function ($q2) use ($comuna_usuario) {
+                        $q2->where('estado', 1);
+                        if ($comuna_usuario) {
+                            $q2->where('subtipo', $comuna_usuario);
+                        }
+                    });
+                },
+            ]);
+
+        $eventos = $eventosQuery->get();
+
+        if (Auth::user()->email == 'ppt') {
+            $eventos = $eventos->filter(function ($evento) use ($comunas_activas, $comuna_usuario) {
                 // Verifica si el usuario tiene comuna activa
                 return in_array($comuna_usuario, $comunas_activas);
-            });
-
-        } else {
-            $eventos = Eventos::whereNot('nombre', '=', 'Admin')
-            ->with(['votantes' => function ($query) {
-                $query->where('id_votante', Auth::user()->votantes->id);
-            }])
-            ->get();
+            })->values();
         }
 
         $votos = Votos::where('id_votante', Auth::user()->votantes->id)
