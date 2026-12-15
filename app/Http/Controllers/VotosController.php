@@ -45,12 +45,35 @@ class VotosController extends Controller
         };
 
         $eventoId = RequestFacade::input('evento');
-        $eventoModel = $eventoId ? Eventos::find($eventoId) : null;
+        $eventoModel = $eventoId
+            ? Eventos::with(['evento_hijo.evento_padre:id,nombre,tipos', 'padre:id,nombre,tipos'])->find($eventoId)
+            : null;
+
         $tipoEventoParam = (string) RequestFacade::input('tipo_evento', '');
         $tiposEventoDb = (string) ($eventoModel?->tipos ?? '');
-        $tiposCombinados = trim($tipoEventoParam . '|' . $tiposEventoDb);
 
-        if (stripos($tiposCombinados, 'Delegados') !== false) {
+        // Revisar también si el evento padre (vía hash_eventos_hijos o columna evento_padre) es de tipo Presupuesto Participativo
+        $tiposPadreDb = '';
+        $esDeEventoPadrePP = false;
+        if ($eventoModel) {
+            $padres = $eventoModel->evento_hijo
+                ->pluck('evento_padre')
+                ->filter();
+
+            if ((int) $eventoModel->evento_padre > 1 && $eventoModel->padre) {
+                $padres->push($eventoModel->padre);
+            }
+
+            $tiposPadreDb = $padres->pluck('tipos')->filter()->implode('|');
+            $nombresPadreDb = $padres->pluck('nombre')->filter()->implode('|');
+
+            $esDeEventoPadrePP = stripos($tiposPadreDb, 'Presupuesto Participativo') !== false
+                || stripos($nombresPadreDb, 'Presupuesto Participativo') !== false;
+        }
+
+        $tiposCombinados = trim($tipoEventoParam . '|' . $tiposEventoDb . '|' . $tiposPadreDb);
+
+        if (stripos($tiposEventoDb . '|' . $tipoEventoParam, 'Delegados') !== false) {
             return Inertia::render(
 
                 'Votos/VotosDelegados',
@@ -85,7 +108,8 @@ class VotosController extends Controller
 
             );
         } else if (
-            stripos($tiposCombinados, 'Proyecto') !== false
+            $esDeEventoPadrePP
+            || stripos($tiposCombinados, 'Proyecto') !== false
             || stripos($tiposCombinados, 'Presupuesto Participativo') !== false
             || ($eventoId && Hash_proyectos::where('id_evento', $eventoId)->exists())
         ) {

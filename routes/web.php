@@ -216,12 +216,15 @@ Route::get('/dashboard', function () {
             ->pluck('id')
             ->toArray();
 
-        $comuna_usuario = Auth::user()->votantes->comuna ?: null;
-        if (!$comuna_usuario) {
+        $comuna_usuario = Auth::user()->votantes->comuna ?? null;
+        if (!is_numeric($comuna_usuario) || (int) $comuna_usuario <= 0) {
             $comuna_usuario = $info_votante
                 ->pluck('subtipo')
-                ->first(fn ($s) => !empty($s) && (int) $s > 0);
+                ->first(fn ($s) => is_numeric($s) && (int) $s > 0);
         }
+        $comuna_usuario = is_numeric($comuna_usuario) && (int) $comuna_usuario > 0
+            ? (int) $comuna_usuario
+            : null;
 
         $eventosQuery = Eventos::whereNot('nombre', '=', 'Admin')
             ->withCount(['hash_proyectos' => function ($q) use ($comuna_usuario) {
@@ -236,6 +239,7 @@ Route::get('/dashboard', function () {
                 'votantes' => function ($query) {
                     $query->where('id_votante', Auth::user()->votantes->id);
                 },
+                'evento_hijo.evento_padre:id,nombre,tipos',
                 'eventos_hijos.eventos' => function ($q) use ($comuna_usuario) {
                     $q->withCount(['hash_proyectos' => function ($qCount) use ($comuna_usuario) {
                         $qCount->whereHas('proyecto', function ($q2) use ($comuna_usuario) {

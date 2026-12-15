@@ -173,15 +173,15 @@
                             :href="
                                 route('votos.index', {
                                     evento: ev.id,
-                                    tipo_evento: ev.tipos,
+                                    tipo_evento: getTipoEventoRuta(ev),
                                     tipo_user:
                                         ev.votantes.length != 0
                                             ? ev.votantes[0].tipo
                                             : '',
                                     subtipo_user:
-                                        ev.votantes.length != 0
+                                        (ev.votantes.length != 0 && ev.votantes[0].subtipo)
                                             ? ev.votantes[0].subtipo
-                                            : '',
+                                            : ($page.props.user?.info?.comuna || ''),
                                 })
                             "
                         >
@@ -220,7 +220,7 @@
                                 ev.estado == 'Activo'
                                     ? route('votos.index', {
                                           evento: ev.id,
-                                          tipo_evento: ev.tipos || (esEventoProyecto(ev) ? 'Proyecto|Presupuesto Participativo|withBanner' : ''),
+                                          tipo_evento: getTipoEventoRuta(ev),
                                           tipo_user:
                                               ev.votantes.length != 0
                                                   ? ev.votantes[0].tipo
@@ -337,7 +337,7 @@
                             :href="
                                 route('votos.index', {
                                     evento: ev.id,
-                                    tipo_evento: ev.tipos || (esEventoProyecto(ev) ? 'Proyecto|Presupuesto Participativo|withBanner' : ''),
+                                    tipo_evento: getTipoEventoRuta(ev),
                                     tipo_user:
                                         ev.votantes.length != 0
                                             ? ev.votantes[0].tipo
@@ -884,13 +884,27 @@ onMounted(() => {
         ? props.eventos
         : Object.values(props.eventos || {});
 
-    pendientesHijos = listaEventos.filter(
-        (item) =>
-            item.estado != "Cerrado" &&
-            item.votantes.length > 0 &&
-            item.evento_padre != 1 &&
-            (!item.eventos_hijos || item.eventos_hijos.length === 0)
-    );
+    const enriquecerHijoDirecto = (item) => {
+        const copia = { ...item };
+        if (Array.isArray(item.evento_hijo) && item.evento_hijo.length > 0) {
+            const relPadre = item.evento_hijo[0];
+            copia.id_padre = relPadre.id_evento_padre;
+            copia.tipos_padre = relPadre.evento_padre?.tipos || "";
+            copia.nombre_padre = relPadre.evento_padre?.nombre || "";
+            copia.is_hijo = true;
+        }
+        return copia;
+    };
+
+    pendientesHijos = listaEventos
+        .filter(
+            (item) =>
+                item.estado != "Cerrado" &&
+                item.votantes.length > 0 &&
+                item.evento_padre != 1 &&
+                (!item.eventos_hijos || item.eventos_hijos.length === 0)
+        )
+        .map(enriquecerHijoDirecto);
 
     listaEventos.forEach((eventoPadre) => {
         // Si tiene hijos
@@ -907,8 +921,10 @@ onMounted(() => {
                     hijo.votantes = eventoPadre.votantes
                         ? [...eventoPadre.votantes]
                         : [];
-                    hijo.id_padre = eventoPadre.id; // Opcional: para referencia al padre
-                    hijo.is_hijo = true; // Marca que es un hijo
+                    hijo.id_padre = eventoPadre.id;
+                    hijo.tipos_padre = eventoPadre.tipos || "";
+                    hijo.nombre_padre = eventoPadre.nombre || "";
+                    hijo.is_hijo = true;
                     pendientesHijos.push(hijo);
                 }
             });
@@ -931,13 +947,15 @@ onMounted(() => {
     //EVENTOS CERRADOS LOGICA
     // Si no hay hijos, muestra los eventos que no son padres
 
-    cerradosHijos = listaEventos.filter(
-        (item) =>
-            item.estado == "Cerrado" &&
-            item.votantes.length > 0 &&
-            item.evento_padre != 1 &&
-            (!item.eventos_hijos || item.eventos_hijos.length === 0)
-    );
+    cerradosHijos = listaEventos
+        .filter(
+            (item) =>
+                item.estado == "Cerrado" &&
+                item.votantes.length > 0 &&
+                item.evento_padre != 1 &&
+                (!item.eventos_hijos || item.eventos_hijos.length === 0)
+        )
+        .map(enriquecerHijoDirecto);
     // Recorre los eventos padres para encontrar y agregar sus hijos
     listaEventos.forEach((eventoPadre) => {
         // Si tiene hijos
@@ -954,8 +972,10 @@ onMounted(() => {
                     hijo.votantes = eventoPadre.votantes
                         ? [...eventoPadre.votantes]
                         : [];
-                    hijo.id_padre = eventoPadre.id; // Opcional: para referencia al padre
-                    hijo.is_hijo = true; // Marca que es un hijo
+                    hijo.id_padre = eventoPadre.id;
+                    hijo.tipos_padre = eventoPadre.tipos || "";
+                    hijo.nombre_padre = eventoPadre.nombre || "";
+                    hijo.is_hijo = true;
                     cerradosHijos.push(hijo);
                 }
             });
@@ -1023,22 +1043,36 @@ const showVotosXtipo = () => {
 };
 
 //helpers presupuesto participativo / banner
-const esEventoProyecto = (ev) => {
-    const tiposStr = String(ev?.tipos || "").toLowerCase();
+const esDeEventoPadrePresupuesto = (ev) => {
+    const tiposPadre = String(ev?.tipos_padre || "").toLowerCase();
+    const nombrePadre = String(ev?.nombre_padre || "").toLowerCase();
     return (
-        tiposStr.includes("proyecto") ||
-        tiposStr.includes("presupuesto participativo") ||
-        Boolean(ev?.is_hijo)
+        tiposPadre.includes("presupuesto participativo") ||
+        nombrePadre.includes("presupuesto participativo")
     );
 };
 
-const esEventoConBanner = (ev) => {
+const esEventoProyecto = (ev) => {
     const tiposStr = String(ev?.tipos || "").toLowerCase();
     return (
-        tiposStr.includes("withbanner") ||
-        tiposStr.includes("presupuesto participativo") ||
-        Boolean(ev?.is_hijo)
+        esDeEventoPadrePresupuesto(ev) ||
+        tiposStr.includes("proyecto") ||
+        tiposStr.includes("presupuesto participativo")
     );
+};
+
+// El banner se muestra estrictamente cuando el evento tiene el tipo withBanner
+const esEventoConBanner = (ev) => {
+    const tiposStr = String(ev?.tipos || "").toLowerCase();
+    return tiposStr.includes("withbanner");
+};
+
+const getTipoEventoRuta = (ev) => {
+    const base = String(ev?.tipos || "");
+    if (esEventoProyecto(ev) && !base.toLowerCase().includes("proyecto")) {
+        return base ? `${base}|Proyecto` : "Proyecto";
+    }
+    return base;
 };
 
 //get img banners
