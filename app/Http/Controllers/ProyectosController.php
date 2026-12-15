@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Eventos;
+use App\Models\Hash_eventos_hijos;
 use App\Models\Hash_proyectos;
 use App\Models\Hash_votantes;
 use App\Models\Informacion_votantes;
@@ -13,6 +14,8 @@ use App\Models\Proyectos;
 use App\Models\Tipo_proyectos;
 use App\Models\Tipos;
 use App\Models\User;
+use App\Models\Votos;
+use App\Models\Votos_fisicos;
 use Illuminate\Support\Facades\Request as RequestFacade;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rules;
@@ -44,32 +47,222 @@ class ProyectosController extends Controller
 
     public function index()
     {
-
+        $search = trim((string) RequestFacade::input('search', ''));
         $estado = RequestFacade::input('estado');
+        $comuna = RequestFacade::input('comuna');
+        $evento = RequestFacade::input('evento');
+        $resultadoFiltro = RequestFacade::input('resultado'); // en_votacion | ganadores | no_ganadores | sin_votos
+        $incluirSimulados = (bool) config('app.pruebas', false);
 
+        // 1. Calcular totales de votos (virtuales + físicos) por proyecto y detectar ganadores por (evento, subtipo)
+        $votosVirtQuery = Votos::whereNotNull('id_proyecto')
+            ->where('id_proyecto', '>', 0);
+        if (!$incluirSimulados) {
+            $votosVirtQuery->where(function ($q) {
+                $q->whereNull('tipo')->orWhere('tipo', '!=', 'SIMULACION_PP');
+            });
+        }
+        $votosVirtPorProyecto = $votosVirtQuery
+            ->select('id_proyecto', DB::raw('COUNT(*) as total'))
+            ->groupBy('id_proyecto')
+            ->pluck('total', 'id_proyecto');
+
+        $votosFisPorProyecto = Votos_fisicos::whereNotNull('id_proyecto')
+            ->where('id_proyecto', '>', 0)
+            ->select('id_proyecto', DB::raw('SUM(cantidad) as total'))
+            ->groupBy('id_proyecto')
+            ->pluck('total', 'id_proyecto');
+
+        // Mapa de proyectos con votos > 0
+        $todosIdsConVotos = $votosVirtPorProyecto->keys()
+            ->merge($votosFisPorProyecto->keys())
+            ->unique()
+            ->values();
+
+        $totalesPorProyecto = [];
+        foreach ($todosIdsConVotos as $pid) {
+            $tot = (int) ($votosVirtPorProyecto[$pid] ?? 0) + (int) ($votosFisPorProyecto[$pid] ?? 0);
+            if ($tot > 0) {
+                $totalesPorProyecto[(int) $pid] = $tot;
+            }
+        }
+
+        // Identificar ganadores locales por (evento, comuna/subtipo) para eventos con votos
+        $hashAll = Hash_proyectos::with([
+            'evento:id,nombre,estado',
+            'proyecto:id,subtipo,estado_green,id_postulacion_green',
+        ])->get();
+
+        $maxPorGrupo = []; // ["eventoId_subtipo" => maxVotos]
+        foreach ($hashAll as $hp) {
+            if (!$hp->proyecto) continue;
+            $pid = (int) $hp->id_proyecto;
+            $tot = $totalesPorProyecto[$pid] ?? 0;
+            $key = $hp->id_evento . '_' . ($hp->proyecto->subtipo ?? '0');
+            if (!isset($maxPorGrupo[$key]) || $tot > $maxPorGrupo[$key]) {
+                $maxPorGrupo[$key] = $tot;
+            }
+        }
+
+        $ganadoresIds = [];
+        $liderandoIds = [];
+        $enVotacionIds = array_keys($totalesPorProyecto);
+
+        foreach ($hashAll as $hp) {
+            if (!$hp->proyecto) continue;
+            $pid = (int) $hp->id_proyecto;
+            $tot = $totalesPorProyecto[$pid] ?? 0;
+            $estadoEv = mb_strtolower((string) ($hp->evento?->estado ?? ''));
+            $eventoCerrado = in_array($estadoEv, ['cerrado', 'finalizado', 'inactivo'], true);
+            $eventoActivoOCerrado = $eventoCerrado || $estadoEv === 'activo';
+
+            if ($eventoActivoOCerrado) {
+                $enVotacionIds[] = $pid;
+            }
+
+            if ($hp->proyecto->estado_green === 'GANADOR') {
+                $ganadoresIds[] = $pid;
+                continue;
+            }
+
+            $key = $hp->id_evento . '_' . ($hp->proyecto->subtipo ?? '0');
+            if ($tot > 0 && isset($maxPorGrupo[$key]) && $tot === $maxPorGrupo[$key]) {
+                if ($eventoCerrado) {
+                    $ganadoresIds[] = $pid;
+                } else {
+                    $liderandoIds[] = $pid;
+                }
+            }
+        }
+
+        // También incluir cualquier proyecto con estado_green = 'GANADOR' aunque no tenga hash
+        $ganadoresGreenDirectos = Proyectos::where('estado_green', 'GANADOR')->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $ganadoresIds = array_values(array_unique(array_merge($ganadoresIds, $ganadoresGreenDirectos)));
+        $liderandoIds = array_values(array_unique(array_diff($liderandoIds, $ganadoresIds)));
+        $enVotacionIds = array_values(array_unique($enVotacionIds));
+
+        // 2. Construir consulta filtrada de proyectos
+        $baseQuery = Proyectos::query()
+            ->when($search !== '', function ($query) use ($search) {
+                $query->where(function ($sub) use ($search) {
+                    $sub->where('detalle', 'like', '%' . $search . '%')
+                        ->orWhere('descripcion', 'like', '%' . $search . '%')
+                        ->orWhere('tipo', 'like', '%' . $search . '%')
+                        ->orWhere('numero_tarjeton', 'like', '%' . $search . '%')
+                        ->orWhere('id_postulacion_green', 'like', '%' . $search . '%')
+                        ->orWhere('id_convocatoria_green', 'like', '%' . $search . '%');
+                });
+            })
+            ->when($estado !== null && $estado !== '', function ($query) use ($estado) {
+                $query->where('estado', $estado);
+            })
+            ->when($comuna !== null && $comuna !== '', function ($query) use ($comuna) {
+                $query->where('subtipo', $comuna);
+            })
+            ->when($evento !== null && $evento !== '', function ($query) use ($evento) {
+                $query->whereHas('hash_proyectos', function ($q) use ($evento) {
+                    $q->where('id_evento', $evento);
+                });
+            })
+            ->when($resultadoFiltro, function ($query, $res) use ($ganadoresIds, $enVotacionIds, $totalesPorProyecto) {
+                if ($res === 'ganadores') {
+                    $query->whereIn('id', empty($ganadoresIds) ? [-1] : $ganadoresIds);
+                } elseif ($res === 'en_votacion') {
+                    $query->whereIn('id', empty($enVotacionIds) ? [-1] : $enVotacionIds);
+                } elseif ($res === 'no_ganadores') {
+                    $noGanadores = array_values(array_diff($enVotacionIds, $ganadoresIds));
+                    $query->whereIn('id', empty($noGanadores) ? [-1] : $noGanadores);
+                } elseif ($res === 'sin_votos') {
+                    $conVotos = array_keys($totalesPorProyecto);
+                    if (!empty($conVotos)) {
+                        $query->whereNotIn('id', $conVotos);
+                    }
+                } elseif ($res === 'pp_gobtech') {
+                    $query->whereNotNull('id_postulacion_green');
+                }
+            });
+
+        // KPIs sobre el conjunto filtrado
+        $filteredIds = (clone $baseQuery)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $resumenKpis = [
+            'total' => count($filteredIds),
+            'en_votacion' => count(array_intersect($filteredIds, $enVotacionIds)),
+            'ganadores' => count(array_intersect($filteredIds, $ganadoresIds)),
+            'vinculados_pp' => (clone $baseQuery)->whereNotNull('id_postulacion_green')->count(),
+        ];
+
+        // Paginación enriquecida con métricas de votación y resultado
+        $ganadoresSet = array_flip($ganadoresIds);
+        $liderandoSet = array_flip($liderandoIds);
+        $enVotacionSet = array_flip($enVotacionIds);
+
+        $proyectos = $baseQuery
+            ->with([
+                'parametroDetalle:id,detalle',
+                'tipo_proyecto:id,nombre,imagen',
+                'hash_proyectos.evento:id,nombre,estado',
+                'ppTemp:id,id_postulacion_green,id_convocatoria_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado',
+            ])
+            ->orderBy('id', 'desc')
+            ->paginate(10)
+            ->withQueryString()
+            ->through(function ($p) use ($votosVirtPorProyecto, $votosFisPorProyecto, $ganadoresSet, $liderandoSet, $enVotacionSet) {
+                $pid = (int) $p->id;
+                $virt = (int) ($votosVirtPorProyecto[$pid] ?? 0);
+                $fis = (int) ($votosFisPorProyecto[$pid] ?? 0);
+                $total = $virt + $fis;
+
+                $esGanadorPp = ($p->estado_green === 'GANADOR') || (bool) $p->ppTemp?->es_ganadora_green;
+                $esGanador = $esGanadorPp || isset($ganadoresSet[$pid]);
+                $estaLiderando = !$esGanador && isset($liderandoSet[$pid]);
+                $entroVotacion = $total > 0 || isset($enVotacionSet[$pid]);
+
+                $eventoPrincipal = $p->hash_proyectos->first()?->evento;
+                $estadoEvento = mb_strtolower((string) ($eventoPrincipal?->estado ?? ''));
+                $eventoCerrado = in_array($estadoEvento, ['cerrado', 'finalizado', 'inactivo'], true);
+
+                $p->votos_virtuales = $virt;
+                $p->votos_fisicos = $fis;
+                $p->total_votos = $total;
+                $p->entro_a_votacion = $entroVotacion;
+                $p->es_ganador = $esGanador;
+                $p->es_ganador_pp_enviado = $esGanadorPp;
+                $p->esta_liderando = $estaLiderando;
+                $p->evento_cerrado = $eventoCerrado;
+
+                return $p;
+            });
+
+        // 3. Catálogos para los filtros: Comunas (com01) y Eventos Hijos de Presupuesto Participativo
+        $comunas = ParametrosDetalle::where('codParametro', 'com01')
+            ->orderBy('detalle', 'asc')
+            ->get(['id', 'detalle']);
+
+        $idsHijosPp = Hash_eventos_hijos::pluck('id_evento_hijo')->unique()->all();
+        $idsConProyectos = Hash_proyectos::pluck('id_evento')->unique()->all();
+        $idsEventosRelevantes = array_values(array_unique(array_merge($idsHijosPp, $idsConProyectos)));
+
+        $eventosHijos = Eventos::where(function ($q) use ($idsEventosRelevantes) {
+                if (!empty($idsEventosRelevantes)) {
+                    $q->whereIn('id', $idsEventosRelevantes);
+                }
+                $q->orWhere('tipos', 'like', '%Proyecto%')
+                    ->orWhere('nombre', 'like', '%Presupuesto%');
+            })
+            ->where(function ($q) {
+                $q->whereNull('evento_padre')->orWhere('evento_padre', 0);
+            })
+            ->orderBy('id', 'desc')
+            ->get(['id', 'nombre', 'estado']);
 
         return Inertia::render(
             'Proyectos/Index',
             [
-                'proyectos' => Proyectos::query()
-                    ->when(RequestFacade::input('search'), function ($query, $search) {
-                        $query->where('detalle', 'like', '%' . $search . '%')
-                            ->orWhere('tipo', $search);
-                    })
-                    ->when($estado !== null, function ($query) use ($estado) {
-                        $query->where('estado', $estado);
-                    })
-                    ->with('parametroDetalle')
-                    ->with('tipo_proyecto')
-                    ->with('hash_proyectos')
-                    ->with('ppTemp:id,id_postulacion_green,id_convocatoria_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado')
-                    ->paginate(5)
-                    ->withQueryString(),
-
-
-
-                'filters' => RequestFacade::only(['search', 'estado']),
-
+                'proyectos' => $proyectos,
+                'comunas' => $comunas,
+                'eventos_hijos' => $eventosHijos,
+                'resumen' => $resumenKpis,
+                'filters' => RequestFacade::only(['search', 'estado', 'comuna', 'evento', 'resultado']),
             ]
         );
     }
@@ -260,17 +453,16 @@ class ProyectosController extends Controller
 
     public function destroy(Request $request, $id)
     {
-
         $request->validate([
             'password' => ['required', 'current_password'],
         ]);
 
-        $parametro = User::find($id);
-        $parametro->estado = 'Bloqueado';
-        $parametro->save();
+        $proyecto = Proyectos::findOrFail($id);
+        $proyecto->estado = $proyecto->estado == 1 ? 0 : 1;
+        $proyecto->save();
 
         return back()
-            ->with('success', 'Recurso eliminado exitosamente');
+            ->with('success', $proyecto->estado == 1 ? 'Proyecto activado exitosamente' : 'Proyecto bloqueado exitosamente');
     }
 
     public function previewProyecto($id)
