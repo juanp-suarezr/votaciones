@@ -73,13 +73,16 @@ class PpIntegracionController extends Controller
             : collect();
 
         // 3. Proyectos sincronizados en la BD definitiva (`proyectos`)
+        $syncRelations = [
+            'parametroDetalle:id,detalle',
+            'tipo_proyecto:id,nombre',
+            'hash_proyectos.evento:id,nombre,estado',
+        ];
+        if ($hasTempTable && method_exists(Proyectos::class, 'ppTemp')) {
+            $syncRelations[] = 'ppTemp:id,id_postulacion_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado';
+        }
         $proyectosSincronizados = Proyectos::whereNotNull('id_postulacion_green')
-            ->with([
-                'parametroDetalle:id,detalle',
-                'tipo_proyecto:id,nombre',
-                'hash_proyectos.evento:id,nombre,estado',
-                'ppTemp:id,id_postulacion_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado',
-            ])
+            ->with($syncRelations)
             ->orderBy('id', 'desc')
             ->paginate(15, ['*'], 'page_proyectos');
 

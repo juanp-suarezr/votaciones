@@ -27,6 +27,7 @@ use Spatie\Permission\Models\Role;
 use Inertia\Inertia;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 class ProyectosController extends Controller
@@ -196,23 +197,29 @@ class ProyectosController extends Controller
         $liderandoSet = array_flip($liderandoIds);
         $enVotacionSet = array_flip($enVotacionIds);
 
+        $hasPpTempTable = Schema::hasTable('pp_proyectos_temp') && method_exists(Proyectos::class, 'ppTemp');
+
+        $relations = [
+            'parametroDetalle:id,detalle',
+            'tipo_proyecto:id,nombre,imagen',
+            'hash_proyectos.evento:id,nombre,estado',
+        ];
+        if ($hasPpTempTable) {
+            $relations[] = 'ppTemp:id,id_postulacion_green,id_convocatoria_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado';
+        }
+
         $proyectos = $baseQuery
-            ->with([
-                'parametroDetalle:id,detalle',
-                'tipo_proyecto:id,nombre,imagen',
-                'hash_proyectos.evento:id,nombre,estado',
-                'ppTemp:id,id_postulacion_green,id_convocatoria_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado',
-            ])
+            ->with($relations)
             ->orderBy('id', 'desc')
             ->paginate(10)
             ->withQueryString()
-            ->through(function ($p) use ($votosVirtPorProyecto, $votosFisPorProyecto, $ganadoresSet, $liderandoSet, $enVotacionSet) {
+            ->through(function ($p) use ($votosVirtPorProyecto, $votosFisPorProyecto, $ganadoresSet, $liderandoSet, $enVotacionSet, $hasPpTempTable) {
                 $pid = (int) $p->id;
                 $virt = (int) ($votosVirtPorProyecto[$pid] ?? 0);
                 $fis = (int) ($votosFisPorProyecto[$pid] ?? 0);
                 $total = $virt + $fis;
 
-                $esGanadorPp = ($p->estado_green === 'GANADOR') || (bool) $p->ppTemp?->es_ganadora_green;
+                $esGanadorPp = ($p->estado_green === 'GANADOR') || ($hasPpTempTable && (bool) $p->ppTemp?->es_ganadora_green);
                 $esGanador = $esGanadorPp || isset($ganadoresSet[$pid]);
                 $estaLiderando = !$esGanador && isset($liderandoSet[$pid]);
                 $entroVotacion = $total > 0 || isset($enVotacionSet[$pid]);
@@ -467,11 +474,15 @@ class ProyectosController extends Controller
 
     public function previewProyecto($id)
     {
-        $proyecto = Proyectos::with([
-            'tipo_proyecto',
-            'parametroDetalle',
-            'ppTemp:id,id_postulacion_green,id_convocatoria_green,convocatoria_nombre,convocatoria_estado,viabilidad_ronda,es_ganadora_green,ganador_registrado_en,request_id_envio',
-        ])->findOrFail($id);
+        $hasPpTempTable = Schema::hasTable('pp_proyectos_temp') && method_exists(Proyectos::class, 'ppTemp');
+        $hasPpLogsTable = Schema::hasTable('pp_integracion_logs');
+
+        $relations = ['tipo_proyecto', 'parametroDetalle'];
+        if ($hasPpTempTable) {
+            $relations[] = 'ppTemp:id,id_postulacion_green,id_convocatoria_green,convocatoria_nombre,convocatoria_estado,viabilidad_ronda,es_ganadora_green,ganador_registrado_en,request_id_envio';
+        }
+
+        $proyecto = Proyectos::with($relations)->findOrFail($id);
 
         // Obtener el primer evento asociado al proyecto
         $hashProyecto = Hash_proyectos::where('id_proyecto', $id)->first();
@@ -483,14 +494,18 @@ class ProyectosController extends Controller
 
         $ppEnvioEstado = null;
         if ($proyecto->id_postulacion_green) {
-            $ultimoLogPut = PpIntegracionLog::where('tipo', 'OUTBOUND_RESULTADOS')
-                ->where('id_postulacion_green', $proyecto->id_postulacion_green)
-                ->whereIn('http_status', [200, 201])
-                ->orderBy('id', 'desc')
-                ->first();
+            $ultimoLogPut = $hasPpLogsTable
+                ? PpIntegracionLog::where('tipo', 'OUTBOUND_RESULTADOS')
+                    ->where('id_postulacion_green', $proyecto->id_postulacion_green)
+                    ->whereIn('http_status', [200, 201])
+                    ->orderBy('id', 'desc')
+                    ->first()
+                : null;
+
+            $ppTemp = $hasPpTempTable ? $proyecto->ppTemp : null;
 
             $enviado = ($proyecto->estado_green === 'GANADOR')
-                || (bool) $proyecto->ppTemp?->es_ganadora_green
+                || (bool) $ppTemp?->es_ganadora_green
                 || (bool) $ultimoLogPut;
 
             $ppEnvioEstado = [
@@ -500,8 +515,8 @@ class ProyectosController extends Controller
                 'estado_green' => $proyecto->estado_green ?: ($enviado ? 'GANADOR' : 'VIABLE'),
                 'estado_enviado_o_cambiado' => $enviado,
                 'http_status' => $ultimoLogPut?->http_status,
-                'request_id' => $proyecto->ppTemp?->request_id_envio ?: $ultimoLogPut?->request_id,
-                'registrado_en' => $proyecto->ppTemp?->ganador_registrado_en?->toIso8601String() ?: $ultimoLogPut?->created_at?->toIso8601String(),
+                'request_id' => $ppTemp?->request_id_envio ?: $ultimoLogPut?->request_id,
+                'registrado_en' => $ppTemp?->ganador_registrado_en?->toIso8601String() ?: $ultimoLogPut?->created_at?->toIso8601String(),
                 'endpoint' => $ultimoLogPut?->endpoint,
             ];
         }
