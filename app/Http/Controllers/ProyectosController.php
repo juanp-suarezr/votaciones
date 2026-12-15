@@ -419,18 +419,10 @@ class ProyectosController extends Controller
         $proyecto = Proyectos::with(['hash_proyectos', 'parametroDetalle'])->findOrFail($id_proyecto);
 
         $tipos = Tipos::pluck('nombre', 'nombre')->all();
-        $parametros = Parametros::where('estado', 1)
-            ->orWhere('cod', 'com01')
-            ->get();
 
-        // Incluir siempre todas las comunas (com01) y el subtipo actual del proyecto aunque la comuna esté inactiva (estado = 0)
-        $subtipos = ParametrosDetalle::where('estado', 1)
-            ->orWhere('codParametro', 'com01')
-            ->when($proyecto->subtipo, function ($q) use ($proyecto) {
-                $q->orWhere('id', $proyecto->subtipo);
-            })
-            ->orderBy('detalle', 'asc')
-            ->get();
+        // Traer TODOS los parámetros y subtipos/comunas sin importar si están activos o bloqueados (estado = 0 o 1)
+        $parametros = Parametros::orderBy('detalle', 'asc')->get();
+        $subtipos = ParametrosDetalle::orderBy('detalle', 'asc')->get();
 
         $eventos = Eventos::where('tipos', 'LIKE', '%Proyecto%')
             ->orWhere('nombre', 'LIKE', '%Presupuesto%')
@@ -456,34 +448,36 @@ class ProyectosController extends Controller
 
     public function updateProyecto(Request $request)
     {
-
-
         $hash_proyectos = Hash_proyectos::where('id_proyecto', $request->id)->get();
-        $proyecto = Proyectos::find($request->id);
+        $proyecto = Proyectos::findOrFail($request->id);
 
         $request->validate([
-            'detalle' => 'required|string|max:400',
+            'detalle' => 'required|string|max:490',
             'descripcion' => 'required|string|max:600',
             'tipo' => 'required',
-            'subtipo' => '',
+            'subtipo' => 'nullable',
             'numero_tarjeton' => 'required',
             'estado' => 'required',
             'tipo_proyecto' => 'required',
-
         ]);
 
-        DB::beginTransaction(); // Iniciar la transacción
-
-
-        // Resolver subtipo sin perder la comuna si viene como objeto {id: ...} o entero
+        // Resolver subtipo (acepta objeto {id}, entero o conserva el actual; nunca 0 para respetar FK proyectos_ibfk_1)
         $rawSubtipo = $request->input('subtipo');
-        if (is_array($rawSubtipo) && !empty($rawSubtipo['id'])) {
-            $subtipoId = (int) $rawSubtipo['id'];
+        $candidatoId = null;
+        if (is_array($rawSubtipo) && !empty($rawSubtipo['id']) && is_numeric($rawSubtipo['id'])) {
+            $candidatoId = (int) $rawSubtipo['id'];
         } elseif (is_numeric($rawSubtipo) && (int) $rawSubtipo > 0) {
-            $subtipoId = (int) $rawSubtipo;
-        } else {
-            $subtipoId = $proyecto->subtipo ?: 0;
+            $candidatoId = (int) $rawSubtipo;
+        } elseif (!empty($proyecto->subtipo) && (int) $proyecto->subtipo > 0) {
+            $candidatoId = (int) $proyecto->subtipo;
         }
+
+        // Validar que el ID exista en parametros_detalle; si no existe, usar null (FK ON DELETE SET NULL)
+        $subtipoId = ($candidatoId && ParametrosDetalle::where('id', $candidatoId)->exists())
+            ? $candidatoId
+            : null;
+
+        DB::beginTransaction();
 
         try {
             $proyecto->update([
@@ -514,15 +508,23 @@ class ProyectosController extends Controller
                 }
             }
 
+            // Si el proyecto viene de PP (Gobtech), reflejar cambios en pp_proyectos_temp para mantener sincronía
+            if ($proyecto->id_postulacion_green && Schema::hasTable('pp_proyectos_temp')) {
+                \App\Models\PpProyectoTemp::where('id_postulacion_green', $proyecto->id_postulacion_green)
+                    ->update([
+                        'nombre_proyecto' => $proyecto->detalle,
+                        'descripcion_proyecto' => $proyecto->descripcion,
+                        'vota_comuna_id' => $subtipoId,
+                        'numero_tarjeton' => $proyecto->numero_tarjeton,
+                    ]);
+            }
 
-            //save
             $proyecto->save();
 
-            // Confirmar la transacción
             DB::commit();
 
             return back()
-                ->with('success', 'Parametro actualizado exitosamente');
+                ->with('success', 'Proyecto actualizado exitosamente');
         } catch (\Exception $e) {
             // Si ocurre algún error, revertir todos los cambios
             DB::rollBack();

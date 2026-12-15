@@ -161,18 +161,31 @@
 
                   <!-- Detalle del Parámetro -->
                   <div class="mt-4">
-                    <InputLabel for="parametroDetalle" value="Comuna / Subtipo" />
+                    <InputLabel for="parametroDetalle" value="Comuna / Subtipo (incluye activas y bloqueadas)" />
                     <Select
                       id="parametroDetalle"
                       v-model="form.subtipo"
                       :options="filteredDetalles"
                       filter
                       optionLabel="detalle"
+                      optionValue="id"
                       placeholder="Seleccione un subtipo / comuna"
                       checkmark
                       :highlightOnSelect="false"
                       class="w-full"
-                    />
+                    >
+                      <template #option="slotProps">
+                        <div class="flex items-center justify-between w-full gap-2 text-xs">
+                          <span>{{ slotProps.option.detalle }}</span>
+                          <span
+                            v-if="slotProps.option.estado == 0"
+                            class="px-1.5 py-0.5 rounded bg-gray-200 text-gray-600 text-[10px] font-semibold"
+                          >
+                            Bloqueada
+                          </span>
+                        </div>
+                      </template>
+                    </Select>
                     <InputError class="mt-2" :message="form.errors.subtipo" />
                   </div>
                 </div>
@@ -303,7 +316,7 @@ const form = useForm({
   numero_tarjeton: props.proyecto.numero_tarjeton || "",
   tipo: props.proyecto.tipo || "Proyecto",
   eventos: eventosBD || [],
-  subtipo: subtipoInicialObj || props.proyecto.subtipo || "",
+  subtipo: subtipoInicialObj ? parseInt(subtipoInicialObj.id) : (props.proyecto.subtipo ? parseInt(props.proyecto.subtipo) : null),
   tipo_proyecto: props.proyecto.id_tipo || "",
   estado: props.proyecto.estado ?? 1,
 });
@@ -390,24 +403,35 @@ const removeImage = () => {
 };
 
 const submit = () => {
-  console.log(form);
-
-  form.post(route("proyectoUpdate", { id: props.proyecto.id }), {
-    forceFormData: true,
-    onError: () =>
-      swal({
-        title: "Error en el registro",
-        text: "Por favor verifique los datos ingresados",
-        icon: "error",
-      }),
-    onSuccess: () =>
-      swal({
-        title: "Registro Actualizado",
-        text: "El proyecto se ha actualizado exitosamente",
-        icon: "success",
-      }).then((result) => {
-        window.location.reload();
-      }),
-  });
+  form
+    .transform((data) => {
+      let subtipoId = null;
+      if (data.subtipo && typeof data.subtipo === "object" && data.subtipo.id) {
+        subtipoId = parseInt(data.subtipo.id);
+      } else if (data.subtipo && parseInt(data.subtipo) > 0) {
+        subtipoId = parseInt(data.subtipo);
+      }
+      return {
+        ...data,
+        subtipo: subtipoId,
+      };
+    })
+    .post(route("proyectoUpdate", { id: props.proyecto.id }), {
+      forceFormData: true,
+      onError: (errors) =>
+        swal({
+          title: "Error en el registro",
+          text: errors?.error || "Por favor verifique los datos ingresados",
+          icon: "error",
+        }),
+      onSuccess: () =>
+        swal({
+          title: "Registro Actualizado",
+          text: "El proyecto se ha actualizado exitosamente",
+          icon: "success",
+        }).then(() => {
+          window.location.reload();
+        }),
+    });
 };
 </script>
