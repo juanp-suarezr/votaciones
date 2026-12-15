@@ -60,9 +60,13 @@
           </div>
         </div>
 
-        <div class="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm flex items-center justify-between">
+        <div
+          @click="filtrarSoloGanadores"
+          class="bg-white rounded-2xl border border-gray-200 hover:border-emerald-400 cursor-pointer p-4 shadow-sm flex items-center justify-between transition-all"
+          title="Clic para ver todos los proyectos ganadores ordenados por votación"
+        >
           <div>
-            <p class="text-[11px] font-bold uppercase tracking-wider text-gray-500">Ganadores</p>
+            <p class="text-[11px] font-bold uppercase tracking-wider text-gray-500">Ganadores (Ver todos)</p>
             <p class="text-2xl font-black text-emerald-700 mt-0.5">{{ resumen?.ganadores ?? 0 }}</p>
           </div>
           <div class="h-10 w-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
@@ -100,12 +104,12 @@
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 text-xs">
           <!-- Búsqueda de texto -->
-          <div class="lg:col-span-4 relative">
+          <div class="lg:col-span-3 relative">
             <MagnifyingGlassIcon class="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               v-model="filtros.search"
               type="text"
-              placeholder="Buscar por nombre, tarjetón o ID PP..."
+              placeholder="Buscar nombre, tarjetón o ID PP..."
               class="w-full pl-9 pr-3 py-2 rounded-xl border-gray-300 text-xs focus:border-sky-500 focus:ring-sky-500"
             />
           </div>
@@ -125,16 +129,31 @@
           </div>
 
           <!-- Filtro Evento Hijo de PP -->
-          <div class="lg:col-span-3">
+          <div class="lg:col-span-2">
             <select
               v-model="filtros.evento"
               @change="aplicarFiltros"
               class="w-full py-2 rounded-xl border-gray-300 text-xs focus:border-sky-500 focus:ring-sky-500"
             >
-              <option value="">Todos los Eventos Hijos (Vigencias)</option>
+              <option value="">Todos los Eventos Hijos</option>
               <option v-for="ev in eventos_hijos" :key="ev.id" :value="ev.id">
-                [ID {{ ev.id }}] {{ ev.nombre }} ({{ ev.estado }})
+                [ID {{ ev.id }}] {{ ev.nombre }}
               </option>
+            </select>
+          </div>
+
+          <!-- Reordenamiento -->
+          <div class="lg:col-span-2">
+            <select
+              v-model="filtros.orden"
+              @change="aplicarFiltros"
+              class="w-full py-2 rounded-xl border-gray-300 text-xs font-semibold text-slate-800 focus:border-sky-500 focus:ring-sky-500"
+            >
+              <option value="recientes">Orden: Más recientes</option>
+              <option value="ganadores_primero">Orden: Ganadores primero</option>
+              <option value="mas_votados">Orden: Mayor votación</option>
+              <option value="tarjeton">Orden: N° Tarjetón</option>
+              <option value="nombre">Orden: Nombre A-Z</option>
             </select>
           </div>
 
@@ -267,18 +286,23 @@
                     <span
                       :class="[
                         'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold',
-                        ev.total_votos > 0
-                          ? 'bg-sky-100 text-sky-900 border border-sky-200'
-                          : 'bg-slate-100 text-slate-700 border border-slate-200'
+                        ev.evento_cerrado
+                          ? 'bg-slate-100 text-slate-800 border border-slate-300'
+                          : ev.total_votos > 0
+                            ? 'bg-sky-100 text-sky-900 border border-sky-200'
+                            : 'bg-slate-100 text-slate-700 border border-slate-200'
                       ]"
                     >
-                      {{ ev.total_votos > 0 ? 'Entró a votación' : 'En tarjetón' }}
+                      {{ ev.evento_cerrado ? 'Votación cerrada' : (ev.total_votos > 0 ? 'En votación activa' : 'En tarjetón') }}
                     </span>
                     <div class="font-mono font-black text-sm text-slate-900">
                       {{ ev.total_votos }} <span class="text-[10px] font-normal text-gray-500">votos</span>
                     </div>
                     <div v-if="ev.total_votos > 0" class="text-[10px] text-gray-400 font-mono">
                       V: {{ ev.votos_virtuales }} · F: {{ ev.votos_fisicos }}
+                    </div>
+                    <div v-if="ev.fecha_fin_evento" class="text-[9px] text-gray-400 font-mono">
+                      Cierre: {{ formatearFechaCorta(ev.fecha_fin_evento) }}
                     </div>
                   </div>
                   <span v-else class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 text-gray-500">
@@ -481,12 +505,13 @@ const filtros = ref({
   evento: props.filters?.evento || '',
   estado: props.filters?.estado ?? '',
   resultado: props.filters?.resultado || '',
+  orden: props.filters?.orden || 'recientes',
 });
 
 const opcionesResultado = [
   { value: '', label: 'Todos' },
+  { value: 'ganadores', label: '🏆 Todos los Ganadores' },
   { value: 'en_votacion', label: 'Entró a votación' },
-  { value: 'ganadores', label: 'Ganadores' },
   { value: 'no_ganadores', label: 'No ganadores' },
   { value: 'sin_votos', label: 'Sin votos' },
   { value: 'pp_gobtech', label: 'Integrados PP (Gobtech)' },
@@ -498,7 +523,8 @@ const hayFiltrosActivos = computed(() => {
     filtros.value.comuna ||
     filtros.value.evento ||
     filtros.value.estado !== '' ||
-    filtros.value.resultado
+    filtros.value.resultado ||
+    (filtros.value.orden && filtros.value.orden !== 'recientes')
   );
 });
 
@@ -520,6 +546,7 @@ const aplicarFiltros = () => {
   if (filtros.value.evento) query.evento = filtros.value.evento;
   if (filtros.value.estado !== '') query.estado = filtros.value.estado;
   if (filtros.value.resultado) query.resultado = filtros.value.resultado;
+  if (filtros.value.orden && filtros.value.orden !== 'recientes') query.orden = filtros.value.orden;
 
   router.get(route('proyectos.index'), query, {
     preserveState: true,
@@ -530,6 +557,15 @@ const aplicarFiltros = () => {
 
 const seleccionarResultado = (val) => {
   filtros.value.resultado = val;
+  if (val === 'ganadores' && filtros.value.orden === 'recientes') {
+    filtros.value.orden = 'mas_votados';
+  }
+  aplicarFiltros();
+};
+
+const filtrarSoloGanadores = () => {
+  filtros.value.resultado = 'ganadores';
+  filtros.value.orden = 'mas_votados';
   aplicarFiltros();
 };
 
@@ -540,6 +576,7 @@ const limpiarFiltros = () => {
     evento: '',
     estado: '',
     resultado: '',
+    orden: 'recientes',
   };
   aplicarFiltros();
 };
@@ -582,6 +619,15 @@ const formatearFecha = (fechaStr) => {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+  });
+};
+
+const formatearFechaCorta = (fechaStr) => {
+  if (!fechaStr) return '';
+  return new Date(fechaStr).toLocaleDateString('es-CO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
   });
 };
 </script>

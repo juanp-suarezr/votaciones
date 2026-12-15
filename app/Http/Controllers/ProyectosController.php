@@ -16,6 +16,7 @@ use App\Models\Tipos;
 use App\Models\User;
 use App\Models\Votos;
 use App\Models\Votos_fisicos;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Request as RequestFacade;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rules;
@@ -52,8 +53,10 @@ class ProyectosController extends Controller
         $estado = RequestFacade::input('estado');
         $comuna = RequestFacade::input('comuna');
         $evento = RequestFacade::input('evento');
-        $resultadoFiltro = RequestFacade::input('resultado'); // en_votacion | ganadores | no_ganadores | sin_votos
+        $resultadoFiltro = RequestFacade::input('resultado'); // en_votacion | ganadores | no_ganadores | sin_votos | pp_gobtech
+        $orden = RequestFacade::input('orden', 'recientes'); // recientes | ganadores_primero | mas_votados | tarjeton | nombre
         $incluirSimulados = (bool) config('app.pruebas', false);
+        $ahora = Carbon::now();
 
         // 1. Calcular totales de votos (virtuales + físicos) por proyecto y detectar ganadores por (evento, subtipo)
         $votosVirtQuery = Votos::whereNotNull('id_proyecto')
@@ -88,9 +91,14 @@ class ProyectosController extends Controller
             }
         }
 
-        // Identificar ganadores locales por (evento, comuna/subtipo) para eventos con votos
+        // Mapa de comunas (com01) para evaluar estado de cierre por comuna (estado = 0 o votos = 1)
+        $comunasMapa = ParametrosDetalle::where('codParametro', 'com01')
+            ->get(['id', 'detalle', 'estado', 'habilitada', 'votos', 'preliminares'])
+            ->keyBy('id');
+
+        // Identificar ganadores locales por (evento, comuna/subtipo) considerando fecha_fin del evento y estado de la comuna
         $hashAll = Hash_proyectos::with([
-            'evento:id,nombre,estado',
+            'evento:id,nombre,estado,fecha_inicio,fecha_fin',
             'proyecto:id,subtipo,estado_green,id_postulacion_green',
         ])->get();
 
@@ -107,17 +115,51 @@ class ProyectosController extends Controller
 
         $ganadoresIds = [];
         $liderandoIds = [];
+        $cerradosIds = [];
         $enVotacionIds = array_keys($totalesPorProyecto);
 
         foreach ($hashAll as $hp) {
             if (!$hp->proyecto) continue;
             $pid = (int) $hp->id_proyecto;
             $tot = $totalesPorProyecto[$pid] ?? 0;
-            $estadoEv = mb_strtolower((string) ($hp->evento?->estado ?? ''));
-            $eventoCerrado = in_array($estadoEv, ['cerrado', 'finalizado', 'inactivo'], true);
-            $eventoActivoOCerrado = $eventoCerrado || $estadoEv === 'activo';
+            $ev = $hp->evento;
+            $estadoEv = mb_strtolower((string) ($ev?->estado ?? ''));
+            $comunaInfo = $comunasMapa->get($hp->proyecto->subtipo);
 
-            if ($eventoActivoOCerrado) {
+            // Evaluar cierre por fecha_fin del evento, estado del evento o cierre/resultados publicados en la comuna
+            $fechaFinPasada = false;
+            if (!empty($ev?->fecha_fin)) {
+                try {
+                    $fechaFinPasada = Carbon::parse($ev->fecha_fin)->lte($ahora);
+                } catch (\Throwable $th) {
+                    $fechaFinPasada = false;
+                }
+            }
+
+            $fechaInicioPasada = false;
+            if (!empty($ev?->fecha_inicio)) {
+                try {
+                    $fechaInicioPasada = Carbon::parse($ev->fecha_inicio)->lte($ahora);
+                } catch (\Throwable $th) {
+                    $fechaInicioPasada = false;
+                }
+            }
+
+            $estadoEvCerrado = in_array($estadoEv, ['cerrado', 'finalizado', 'inactivo', 'bloqueado'], true);
+            $comunaCerrada = $comunaInfo
+                ? ((int) $comunaInfo->estado === 0 || (int) $comunaInfo->votos === 1)
+                : false;
+
+            // Está cerrado si cerró el evento por estado/fecha, o si ya inició/tiene votos y la comuna está cerrada/publicada
+            $estaCerrado = $estadoEvCerrado
+                || $fechaFinPasada
+                || ($comunaCerrada && ($tot > 0 || $fechaInicioPasada));
+
+            if ($estaCerrado) {
+                $cerradosIds[] = $pid;
+            }
+
+            if ($estaCerrado || $estadoEv === 'activo' || $fechaInicioPasada || $tot > 0) {
                 $enVotacionIds[] = $pid;
             }
 
@@ -128,7 +170,7 @@ class ProyectosController extends Controller
 
             $key = $hp->id_evento . '_' . ($hp->proyecto->subtipo ?? '0');
             if ($tot > 0 && isset($maxPorGrupo[$key]) && $tot === $maxPorGrupo[$key]) {
-                if ($eventoCerrado) {
+                if ($estaCerrado) {
                     $ganadoresIds[] = $pid;
                 } else {
                     $liderandoIds[] = $pid;
@@ -141,6 +183,7 @@ class ProyectosController extends Controller
         $ganadoresIds = array_values(array_unique(array_merge($ganadoresIds, $ganadoresGreenDirectos)));
         $liderandoIds = array_values(array_unique(array_diff($liderandoIds, $ganadoresIds)));
         $enVotacionIds = array_values(array_unique($enVotacionIds));
+        $cerradosIds = array_values(array_unique($cerradosIds));
 
         // 2. Construir consulta filtrada de proyectos
         $baseQuery = Proyectos::query()
@@ -196,24 +239,44 @@ class ProyectosController extends Controller
         $ganadoresSet = array_flip($ganadoresIds);
         $liderandoSet = array_flip($liderandoIds);
         $enVotacionSet = array_flip($enVotacionIds);
+        $cerradosSet = array_flip($cerradosIds);
 
         $hasPpTempTable = Schema::hasTable('pp_proyectos_temp') && method_exists(Proyectos::class, 'ppTemp');
 
         $relations = [
-            'parametroDetalle:id,detalle',
+            'parametroDetalle:id,detalle,estado,votos,habilitada',
             'tipo_proyecto:id,nombre,imagen',
-            'hash_proyectos.evento:id,nombre,estado',
+            'hash_proyectos.evento:id,nombre,estado,fecha_inicio,fecha_fin',
         ];
         if ($hasPpTempTable) {
             $relations[] = 'ppTemp:id,id_postulacion_green,id_convocatoria_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado';
         }
 
-        $proyectos = $baseQuery
-            ->with($relations)
-            ->orderBy('id', 'desc')
+        // Aplicar ordenamiento solicitado
+        $orderedQuery = (clone $baseQuery)->with($relations);
+        $simFilterSql = !$incluirSimulados ? " AND (votos.tipo IS NULL OR votos.tipo != 'SIMULACION_PP')" : "";
+        $totalVotosSql = "((SELECT COUNT(*) FROM votos WHERE votos.id_proyecto = proyectos.id{$simFilterSql}) + COALESCE((SELECT SUM(votos_fisicos.cantidad) FROM votos_fisicos WHERE votos_fisicos.id_proyecto = proyectos.id), 0))";
+
+        if ($orden === 'ganadores_primero') {
+            if (!empty($ganadoresIds)) {
+                $idsCsv = implode(',', array_map('intval', $ganadoresIds));
+                $orderedQuery->orderByRaw("CASE WHEN proyectos.id IN ({$idsCsv}) THEN 0 ELSE 1 END ASC");
+            }
+            $orderedQuery->orderByRaw("{$totalVotosSql} DESC")->orderBy('proyectos.id', 'desc');
+        } elseif ($orden === 'mas_votados') {
+            $orderedQuery->orderByRaw("{$totalVotosSql} DESC")->orderBy('proyectos.id', 'desc');
+        } elseif ($orden === 'tarjeton') {
+            $orderedQuery->orderByRaw('CAST(COALESCE(numero_tarjeton, 999999) AS UNSIGNED) ASC')->orderBy('id', 'desc');
+        } elseif ($orden === 'nombre') {
+            $orderedQuery->orderBy('detalle', 'asc');
+        } else {
+            $orderedQuery->orderBy('id', 'desc');
+        }
+
+        $proyectos = $orderedQuery
             ->paginate(10)
             ->withQueryString()
-            ->through(function ($p) use ($votosVirtPorProyecto, $votosFisPorProyecto, $ganadoresSet, $liderandoSet, $enVotacionSet, $hasPpTempTable) {
+            ->through(function ($p) use ($votosVirtPorProyecto, $votosFisPorProyecto, $ganadoresSet, $liderandoSet, $enVotacionSet, $cerradosSet, $hasPpTempTable) {
                 $pid = (int) $p->id;
                 $virt = (int) ($votosVirtPorProyecto[$pid] ?? 0);
                 $fis = (int) ($votosFisPorProyecto[$pid] ?? 0);
@@ -223,10 +286,9 @@ class ProyectosController extends Controller
                 $esGanador = $esGanadorPp || isset($ganadoresSet[$pid]);
                 $estaLiderando = !$esGanador && isset($liderandoSet[$pid]);
                 $entroVotacion = $total > 0 || isset($enVotacionSet[$pid]);
+                $eventoCerrado = $esGanadorPp || isset($cerradosSet[$pid]);
 
                 $eventoPrincipal = $p->hash_proyectos->first()?->evento;
-                $estadoEvento = mb_strtolower((string) ($eventoPrincipal?->estado ?? ''));
-                $eventoCerrado = in_array($estadoEvento, ['cerrado', 'finalizado', 'inactivo'], true);
 
                 $p->votos_virtuales = $virt;
                 $p->votos_fisicos = $fis;
@@ -236,6 +298,7 @@ class ProyectosController extends Controller
                 $p->es_ganador_pp_enviado = $esGanadorPp;
                 $p->esta_liderando = $estaLiderando;
                 $p->evento_cerrado = $eventoCerrado;
+                $p->fecha_fin_evento = $eventoPrincipal?->fecha_fin;
 
                 return $p;
             });
@@ -260,7 +323,7 @@ class ProyectosController extends Controller
                 $q->whereNull('evento_padre')->orWhere('evento_padre', 0);
             })
             ->orderBy('id', 'desc')
-            ->get(['id', 'nombre', 'estado']);
+            ->get(['id', 'nombre', 'estado', 'fecha_fin']);
 
         return Inertia::render(
             'Proyectos/Index',
@@ -269,7 +332,7 @@ class ProyectosController extends Controller
                 'comunas' => $comunas,
                 'eventos_hijos' => $eventosHijos,
                 'resumen' => $resumenKpis,
-                'filters' => RequestFacade::only(['search', 'estado', 'comuna', 'evento', 'resultado']),
+                'filters' => RequestFacade::only(['search', 'estado', 'comuna', 'evento', 'resultado', 'orden']),
             ]
         );
     }
@@ -353,17 +416,32 @@ class ProyectosController extends Controller
 
     public function edit(Request $request, $id_proyecto)
     {
+        $proyecto = Proyectos::with(['hash_proyectos', 'parametroDetalle'])->findOrFail($id_proyecto);
 
         $tipos = Tipos::pluck('nombre', 'nombre')->all();
-        $parametros = Parametros::where('estado', 1)->get();
-        $subtipos = ParametrosDetalle::where('estado', 1)->get();
-        $eventos = Eventos::where('tipos', 'LIKE', '%Proyecto%')->get();
-        $proyecto = Proyectos::with('hash_proyectos')->find($id_proyecto);
+        $parametros = Parametros::where('estado', 1)
+            ->orWhere('cod', 'com01')
+            ->get();
+
+        // Incluir siempre todas las comunas (com01) y el subtipo actual del proyecto aunque la comuna esté inactiva (estado = 0)
+        $subtipos = ParametrosDetalle::where('estado', 1)
+            ->orWhere('codParametro', 'com01')
+            ->when($proyecto->subtipo, function ($q) use ($proyecto) {
+                $q->orWhere('id', $proyecto->subtipo);
+            })
+            ->orderBy('detalle', 'asc')
+            ->get();
+
+        $eventos = Eventos::where('tipos', 'LIKE', '%Proyecto%')
+            ->orWhere('nombre', 'LIKE', '%Presupuesto%')
+            ->orderBy('id', 'desc')
+            ->get();
+
         $tipo_proyectos = Tipo_proyectos::select('nombre', 'id')->get();
 
         $proyecto->eventos = optional($proyecto->hash_proyectos)
-            ->pluck('id_evento') // Extrae el campo `nombre` de cada `evento` relacionado
-            ->unique() // Elimina duplicados, si es necesario
+            ->pluck('id_evento')
+            ->unique()
             ->implode('|');
 
         return Inertia::render('Proyectos/Edit', [
@@ -397,46 +475,42 @@ class ProyectosController extends Controller
         DB::beginTransaction(); // Iniciar la transacción
 
 
+        // Resolver subtipo sin perder la comuna si viene como objeto {id: ...} o entero
+        $rawSubtipo = $request->input('subtipo');
+        if (is_array($rawSubtipo) && !empty($rawSubtipo['id'])) {
+            $subtipoId = (int) $rawSubtipo['id'];
+        } elseif (is_numeric($rawSubtipo) && (int) $rawSubtipo > 0) {
+            $subtipoId = (int) $rawSubtipo;
+        } else {
+            $subtipoId = $proyecto->subtipo ?: 0;
+        }
+
         try {
-
-
-            // Crear el usuario
             $proyecto->update([
                 'detalle' => $request->detalle,
                 'descripcion' => $request->descripcion,
                 'tipo' => $request->tipo,
-                'subtipo' => $request->input('subtipo.id', 0), // Aseguramos que subtipo tenga un valor por defecto si no se envía
+                'subtipo' => $subtipoId,
                 'numero_tarjeton' => $request->numero_tarjeton,
                 'id_tipo' => $request->tipo_proyecto,
                 'estado' => $request->estado,
             ]);
 
-            if ($hash_proyectos->isEmpty()) {
-                // Si no hay hash_proyectos, creamos uno nuevo
+            $eventosReq = collect($request->input('eventos', []))
+                ->filter(fn ($idEv) => is_numeric($idEv))
+                ->map(fn ($idEv) => (int) $idEv)
+                ->unique()
+                ->values()
+                ->all();
 
-                foreach ($request->eventos as $idEvento) {
-                    if($idEvento == null || $idEvento == 'NaN') continue; // Evitar insertar eventos nulos
-                    Hash_proyectos::create([
-                        'id_proyecto' => $request->id,  // ID del proyecto
-                        'id_evento' =>  $idEvento,  // ID del evento
-                        'tipo' => $request->tipo,  // Asignamos el tipo que ya tenemos
-                        'subtipo' => $request->subtipo,  // Asignamos el subtipo que ya tenemos
+            if (!empty($eventosReq)) {
+                $existentes = $hash_proyectos->pluck('id_evento')->map(fn ($id) => (int) $id)->all();
+                $nuevosARegistrar = array_diff($eventosReq, $existentes);
+                foreach ($nuevosARegistrar as $idEvento) {
+                    Hash_proyectos::firstOrCreate([
+                        'id_proyecto' => $proyecto->id,
+                        'id_evento' => $idEvento,
                     ]);
-                }
-            } else {
-                $nuevosARegistrar = array_diff($request->eventos, $hash_proyectos->pluck('id_evento')->toArray());
-                // 3. Insertar solo los nuevos
-                if (!empty($nuevosARegistrar)) {
-                    $data = [];
-                    foreach ($nuevosARegistrar as $idEvento) {
-                        $data[] = [
-                            'id_proyecto' => $request->id,
-                            'id_evento' => $idEvento,
-                            'tipo' => $request->tipo,  // Asignamos el tipo que ya tenemos
-                            'subtipo' => $request->subtipo,  // Asignamos el subtipo que ya tenemos
-                        ];
-                    }
-                    Hash_proyectos::insert($data);
                 }
             }
 

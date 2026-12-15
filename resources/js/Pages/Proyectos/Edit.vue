@@ -116,22 +116,33 @@
             <div class="w-auto">
               <!-- Parámetro y Detalle -->
               <div class="w-full h-full mt-2">
-                <div class="flex flex-wrap items-center w-auto gap-4">
+                <div class="flex flex-wrap items-center w-auto gap-3">
                   <InputLabel
                     for="tipo_user"
-                    :value="'Subtipos - ' + ObtenerSubtipo()"
+                    :value="'Comuna / Subtipo actual: ' + ObtenerSubtipo()"
                   />
                   <SecondaryButton
+                    type="button"
                     @click="isSubtipo = !isSubtipo"
                     class="items-center"
                   >
-                    {{ isSubtipo ? "Cancelar" : "Agregar subtipo" }}
+                    {{ isSubtipo ? "Ocultar selector" : "Cambiar comuna / subtipo" }}
                   </SecondaryButton>
                 </div>
 
                 <div
+                  v-if="!isSubtipo && ObtenerSubtipo() !== 'Sin asignar'"
+                  class="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-xs font-bold"
+                >
+                  <span>{{ ObtenerSubtipo() }}</span>
+                  <span v-if="proyecto.id_postulacion_green" class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-mono">
+                    PP Post #{{ proyecto.id_postulacion_green }}
+                  </span>
+                </div>
+
+                <div
                   v-if="isSubtipo"
-                  class="px-2 py-4 w-full border border-gray-400 rounded-md shadow-md mt-4"
+                  class="px-3 py-4 w-full border border-gray-300 rounded-xl shadow-sm bg-gray-50/50 mt-3"
                 >
                   <!-- Parámetro -->
                   <div>
@@ -150,14 +161,14 @@
 
                   <!-- Detalle del Parámetro -->
                   <div class="mt-4">
-                    <InputLabel for="parametroDetalle" value="Subtipo" />
+                    <InputLabel for="parametroDetalle" value="Comuna / Subtipo" />
                     <Select
                       id="parametroDetalle"
                       v-model="form.subtipo"
                       :options="filteredDetalles"
                       filter
                       optionLabel="detalle"
-                      placeholder="Seleccione un subtipo"
+                      placeholder="Seleccione un subtipo / comuna"
                       checkmark
                       :highlightOnSelect="false"
                       class="w-full"
@@ -271,25 +282,35 @@ console.log(props);
 
 //para eventos seleccionados
 const eventosBD =
-  props.proyecto.eventos !== "NA"
-    ? props.proyecto.eventos.split("|").map((id) => parseInt(id))
+  props.proyecto.eventos && props.proyecto.eventos !== "NA"
+    ? props.proyecto.eventos
+        .split("|")
+        .map((id) => parseInt(id))
+        .filter((id) => !Number.isNaN(id))
     : [];
+
+// Resolver objeto inicial de subtipo/comuna desde props.subtipos o parametro_detalle
+const subtipoInicialObj =
+  props.subtipos.find(
+    (element) => parseInt(element.id) === parseInt(props.proyecto.subtipo)
+  ) ||
+  props.proyecto.parametro_detalle ||
+  null;
 
 const form = useForm({
   detalle: props.proyecto.detalle || "",
   descripcion: props.proyecto.descripcion || "",
   numero_tarjeton: props.proyecto.numero_tarjeton || "",
-  tipo: props.proyecto.tipo || "",
+  tipo: props.proyecto.tipo || "Proyecto",
   eventos: eventosBD || [],
-  subtipo: props.proyecto.subtipo || "",
-  tipo: props.proyecto.tipo,
+  subtipo: subtipoInicialObj || props.proyecto.subtipo || "",
   tipo_proyecto: props.proyecto.id_tipo || "",
-  estado: props.proyecto.estado || "",
+  estado: props.proyecto.estado ?? 1,
 });
 
-const selectedParametro = ref(null);
+const selectedParametro = ref(subtipoInicialObj?.codParametro || "com01");
 
-//por default o cambiar
+// Mostrar selector abierto si ya tiene subtipo o permitir cambiarlo sin borrarlo
 const isSubtipo = ref(false);
 
 const breadcrumbLinks = [
@@ -298,31 +319,29 @@ const breadcrumbLinks = [
 ];
 
 const ObtenerSubtipo = () => {
-  if (form.subtipo == 0) {
-    return "por default";
+  if (!form.subtipo || form.subtipo == 0) {
+    return props.proyecto.parametro_detalle?.detalle || "Sin asignar";
   } else if (typeof form.subtipo === "object") {
-    return form.subtipo.detalle;
+    return form.subtipo.detalle || "Sin asignar";
   } else {
-    return props.subtipos.find(
-      (element) => element.id === parseInt(form.subtipo)
-    )?.detalle;
+    return (
+      props.subtipos.find(
+        (element) => parseInt(element.id) === parseInt(form.subtipo)
+      )?.detalle ||
+      props.proyecto.parametro_detalle?.detalle ||
+      `Comuna #${form.subtipo}`
+    );
   }
 };
 
 const filteredDetalles = computed(() => {
   if (!selectedParametro.value) {
-    return [];
+    return props.subtipos;
   }
 
   return props.subtipos.filter(
     (detalle) => detalle.codParametro === selectedParametro.value
   );
-});
-
-watch(isSubtipo, (newValue) => {
-  if (!newValue) {
-    form.subtipo = 0; // Reiniciar subtipo al abrir el dropdown
-  }
 });
 
 // Limite palabras
