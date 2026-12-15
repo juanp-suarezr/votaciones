@@ -19,6 +19,7 @@ class PpIntegracionLog extends Model
         'id_postulacion_green',
         'endpoint',
         'metodo',
+        'request_id',
         'payload_enviado',
         'respuesta_recibida',
         'http_status',

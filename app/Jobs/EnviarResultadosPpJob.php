@@ -20,18 +20,26 @@ class EnviarResultadosPpJob implements ShouldQueue
     public array $backoff = [60, 300, 900, 3600]; // 1m, 5m, 15m, 1h
 
     protected int $idConvocatoria;
-    protected array $ganadores;
+    protected int $idPostulacion;
     protected ?int $idEvento;
+    protected ?string $requestId;
     protected ?int $logId;
 
     /**
      * Create a new job instance.
+     * Contrato oficial: PUT /api/v1/pp/votacion/convocatorias/{id}/resultado con { "id_postulacion": int }
      */
-    public function __construct(int $idConvocatoria, array $ganadores, ?int $idEvento = null, ?int $logId = null)
-    {
+    public function __construct(
+        int $idConvocatoria,
+        int $idPostulacion,
+        ?int $idEvento = null,
+        ?string $requestId = null,
+        ?int $logId = null
+    ) {
         $this->idConvocatoria = $idConvocatoria;
-        $this->ganadores = $ganadores;
+        $this->idPostulacion = $idPostulacion;
         $this->idEvento = $idEvento;
+        $this->requestId = $requestId;
         $this->logId = $logId;
     }
 
@@ -42,12 +50,13 @@ class EnviarResultadosPpJob implements ShouldQueue
     {
         $intentoActual = $this->attempts();
 
-        Log::info("EnviarResultadosPpJob: enviando resultados para convocatoria {$this->idConvocatoria} (Intento {$intentoActual}/{$this->tries})");
+        Log::info("EnviarResultadosPpJob: enviando PUT ganador postulacion #{$this->idPostulacion} para convocatoria #{$this->idConvocatoria} (Intento {$intentoActual}/{$this->tries})");
 
-        $resultado = $service->enviarResultadosGanadores(
+        $resultado = $service->registrarGanadorConvocatoria(
             $this->idConvocatoria,
-            $this->ganadores,
-            $this->idEvento
+            $this->idPostulacion,
+            $this->idEvento,
+            $this->requestId
         );
 
         $logId = $resultado['log_id'] ?? $this->logId;
@@ -61,17 +70,26 @@ class EnviarResultadosPpJob implements ShouldQueue
         }
 
         if (!$resultado['ok']) {
+            $esReintentable = (bool)($resultado['retryable'] ?? false);
+
             if ($logId) {
                 $log = PpIntegracionLog::find($logId);
                 if ($log) {
                     $delay = $this->backoff[$intentoActual - 1] ?? 3600;
-                    $log->estado = $intentoActual < $this->tries ? 'REINTENTANDO' : 'FALLIDO';
-                    $log->proximo_reintento_at = $intentoActual < $this->tries ? Carbon::now()->addSeconds($delay) : null;
+                    $debeReintentar = $esReintentable && ($intentoActual < $this->tries);
+                    $log->estado = $debeReintentar ? 'REINTENTANDO' : 'FALLIDO';
+                    $log->proximo_reintento_at = $debeReintentar ? Carbon::now()->addSeconds($delay) : null;
                     $log->save();
                 }
             }
 
-            throw new \Exception("Error enviando ganadores a GREEN: " . ($resultado['error'] ?? 'Error desconocido'));
+            // No reintentar errores definitivos de negocio (409 GANADOR_YA_REGISTRADO, 409 CONVOCATORIA_NO_CERRADA, 422, 401, 403)
+            if (!$esReintentable) {
+                Log::warning("EnviarResultadosPpJob: respuesta definitiva (HTTP {$resultado['status']}) para convocatoria #{$this->idConvocatoria}: " . ($resultado['error'] ?? ''));
+                return;
+            }
+
+            throw new \Exception("Error transitorio enviando ganador a GREEN: " . ($resultado['error'] ?? 'Error desconocido'));
         }
 
         if ($logId) {
@@ -84,7 +102,7 @@ class EnviarResultadosPpJob implements ShouldQueue
             }
         }
 
-        Log::info("EnviarResultadosPpJob: resultados entregados exitosamente a GREEN para convocatoria {$this->idConvocatoria}");
+        Log::info("EnviarResultadosPpJob: ganador #{$this->idPostulacion} registrado exitosamente (HTTP {$resultado['status']}) en GREEN para convocatoria #{$this->idConvocatoria}");
     }
 
     /**
@@ -106,4 +124,3 @@ class EnviarResultadosPpJob implements ShouldQueue
         }
     }
 }
-

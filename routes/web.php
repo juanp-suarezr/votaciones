@@ -498,8 +498,14 @@ Route::group(['middleware' => ['auth']], function () {
         Route::get('/mi-firma-digital', [ActasComisionPersonalController::class, 'miFirma'])->name('firmante.mi-firma');
         Route::post('/mi-firma-digital', [ActasComisionPersonalController::class, 'guardarMiFirma'])->name('firmante.mi-firma.guardar');
 
-        // Módulo de Integración con Presupuesto Participativo (GREEN / Gobtech)
+        // Módulo de Integración con Presupuesto Participativo (GREEN / Gobtech - Voto Electrónico)
         Route::get('/pp-integracion', [\App\Http\Controllers\PpIntegracionController::class, 'index'])->name('pp-integracion.index');
+        Route::post('/pp-integracion/importar-temp', [\App\Http\Controllers\PpIntegracionController::class, 'importarTemp'])->name('pp-integracion.importar-temp');
+        Route::put('/pp-integracion/temp/{id}', [\App\Http\Controllers\PpIntegracionController::class, 'actualizarTemp'])->name('pp-integracion.temp.update');
+        Route::delete('/pp-integracion/temp/{id}', [\App\Http\Controllers\PpIntegracionController::class, 'descartarTemp'])->name('pp-integracion.temp.destroy');
+        Route::post('/pp-integracion/crear-vigencia', [\App\Http\Controllers\PpIntegracionController::class, 'crearVigencia'])->name('pp-integracion.crear-vigencia');
+        Route::post('/pp-integracion/sincronizar-temp', [\App\Http\Controllers\PpIntegracionController::class, 'sincronizarTemp'])->name('pp-integracion.sincronizar-temp');
+        Route::put('/pp-integracion/homologacion/{id}', [\App\Http\Controllers\PpIntegracionController::class, 'actualizarHomologacion'])->name('pp-integracion.homologacion.update');
         Route::post('/pp-integracion/sincronizar', [\App\Http\Controllers\PpIntegracionController::class, 'sincronizar'])->name('pp-integracion.sincronizar');
         Route::post('/pp-integracion/enviar-ganadores', [\App\Http\Controllers\PpIntegracionController::class, 'enviarResultados'])->name('pp-integracion.enviar-ganadores');
         Route::post('/pp-integracion/reintentar/{id}', [\App\Http\Controllers\PpIntegracionController::class, 'reintentar'])->name('pp-integracion.reintentar');

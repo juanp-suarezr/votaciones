@@ -7,126 +7,119 @@ use Illuminate\Console\Command;
 
 class PpSincronizarCommand extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
-    protected $signature = 'pp:sincronizar 
-                            {--id= : ID de la convocatoria específica a sincronizar}
-                            {--evento-padre= : ID del evento padre local al cual vincular}
-                            {--probar-envio= : Prueba el envío de ganadores para un ID de convocatoria}';
+    protected $signature = 'pp:sincronizar
+                            {--id= : ID de la convocatoria votable a importar}
+                            {--solo-temp : Importar únicamente a la tabla temporal pp_proyectos_temp sin pasar a proyectos}
+                            {--evento-vigencia= : ID del evento hijo (vigencia) local al cual asignar}
+                            {--enviar-ganador= : ID de convocatoria para registrar ganador (PUT /votacion/convocatorias/{id}/resultado)}
+                            {--postulacion= : ID de la postulación ganadora (usado con --enviar-ganador)}';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Consulta y sincroniza convocatorias y proyectos desde la API de Presupuesto Participativo (GREEN)';
+    protected $description = 'Interactúa con la API de Voto Electrónico de Presupuesto Participativo (GREEN / Gobtech)';
 
-    /**
-     * Execute the console command.
-     */
     public function handle(GreenPpService $service)
     {
         $idConvocatoria = $this->option('id');
-        $idEventoPadre = $this->option('evento-padre');
-        $probarEnvio = $this->option('probar-envio');
+        $soloTemp = (bool)$this->option('solo-temp');
+        $idEventoVigencia = $this->option('evento-vigencia');
+        $enviarGanadorConv = $this->option('enviar-ganador');
+        $idPostulacion = $this->option('postulacion');
 
-        $this->info("=================================================");
-        $this->info(" INTEGRACIÓN VOTA YA <-> PRESUPUESTO PARTICIPATIVO");
-        $this->info(" Token: 1|hrpLFod7R2ppecAdGgN9d1LntnAn9PMDjRycMR2353377cdd");
-        $this->info("=================================================");
+        $this->info("===========================================================");
+        $this->info(" INTEGRACIÓN VOTA YA <-> GOBTECH (API VOTO ELECTRÓNICO)");
+        $this->info(" Base URL: " . $service->getBaseUrl());
+        $this->info("===========================================================");
 
-        // Caso 1: Probar envío de resultados
-        if ($probarEnvio) {
-            $this->warn("Probando despacho de proyectos ganadores para convocatoria #{$probarEnvio}...");
-            $ganadoresMock = [
-                [
-                    'id_postulacion_green' => 381,
-                    'total_votos' => 450,
-                    'posicion' => 1,
-                ]
-            ];
-
-            $resEnvio = $service->enviarResultadosGanadores((int)$probarEnvio, $ganadoresMock);
+        // Caso 1: Registrar ganador (PUT /votacion/convocatorias/{id}/resultado)
+        if ($enviarGanadorConv) {
+            if (!$idPostulacion) {
+                $this->error("Debe indicar --postulacion=<ID_POSTULACION> junto con --enviar-ganador.");
+                return 1;
+            }
+            $this->warn("Registrando ganador PUT: Convocatoria #{$enviarGanadorConv} -> Postulación #{$idPostulacion}...");
+            $resEnvio = $service->registrarGanadorConvocatoria((int)$enviarGanadorConv, (int)$idPostulacion, $idEventoVigencia ? (int)$idEventoVigencia : null);
 
             if ($resEnvio['ok']) {
-                $this->info("✓ Envío exitoso a GREEN (Status: {$resEnvio['status']}). Log ID: {$resEnvio['log_id']}");
+                $this->info("✓ Ganador registrado exitosamente (HTTP {$resEnvio['status']}). X-Request-Id: {$resEnvio['request_id']} | Log ID: {$resEnvio['log_id']}");
             } else {
-                $this->error("✗ Fallo en el envío a GREEN: " . ($resEnvio['error'] ?? 'Error desconocido'));
-                $this->line("Detalle guardado en pp_integracion_logs con ID: {$resEnvio['log_id']}");
+                $this->error("✗ Fallo registrando ganador [HTTP {$resEnvio['status']}]: " . ($resEnvio['error'] ?? 'Error desconocido'));
+                $this->line("Detalle guardado en pp_integracion_logs ID: " . ($resEnvio['log_id'] ?? 'N/A'));
             }
-            return 0;
+            return $resEnvio['ok'] ? 0 : 1;
         }
 
-        // Caso 2: Sincronizar convocatoria específica
+        // Caso 2: Importar a temporal (y opcionalmente sincronizar a vigencia)
         if ($idConvocatoria) {
-            $this->info("Sincronizando convocatoria #{$idConvocatoria}...");
-            $res = $service->sincronizarConvocatoria((int)$idConvocatoria, $idEventoPadre ? (int)$idEventoPadre : null);
+            $this->info("Importando postulaciones viables de convocatoria #{$idConvocatoria}...");
+            $res = $service->sincronizarConvocatoria(
+                (int)$idConvocatoria,
+                $idEventoVigencia ? (int)$idEventoVigencia : null,
+                $soloTemp
+            );
 
             if ($res['ok']) {
-                $this->info("✓ Sincronización finalizada exitosamente.");
+                $this->info("✓ Proceso finalizado (Modo: " . ($res['modo'] ?? 'OK') . ").");
                 $this->table(['Parámetro', 'Valor'], [
-                    ['Convocatoria ID', $res['convocatoria_id']],
-                    ['Nombre', $res['convocatoria_nombre']],
-                    ['Evento Padre ID', $res['evento_padre_id']],
-                    ['Comunas Homologadas', $res['comunas_homologadas']],
-                    ['Eventos Hijos Creados/Asociados', $res['eventos_hijos_asociados']],
-                    ['Total Postulaciones', $res['total_postulaciones']],
-                    ['Proyectos Creados', $res['proyectos_creados']],
-                    ['Proyectos Actualizados', $res['proyectos_actualizados']],
+                    ['Convocatoria ID', $res['convocatoria_id'] ?? 'N/A'],
+                    ['Nombre', $res['convocatoria_nombre'] ?? 'N/A'],
+                    ['Estado GREEN', $res['convocatoria_estado'] ?? 'N/A'],
+                    ['Vigencia Detectada', $res['vigencia_detectada'] ?? 'No detectada (asignación manual)'],
+                    ['Postulaciones Viables', $res['total_viables'] ?? 0],
+                    ['Temp Creadas / Actualizadas', ($res['creados_temp'] ?? 0) . ' / ' . ($res['actualizados_temp'] ?? 0)],
+                    ['Evento Vigencia ID', $res['evento_vigencia_id'] ?? 'Pendiente'],
+                    ['Proyectos Creados / Actualizados', ($res['proyectos_creados'] ?? 0) . ' / ' . ($res['proyectos_actualizados'] ?? 0)],
                 ]);
+                if (!empty($res['mensaje'])) {
+                    $this->warn($res['mensaje']);
+                }
             } else {
-                $this->error("✗ Error sincronizando convocatoria: " . ($res['error'] ?? 'Error desconocido'));
+                $this->error("✗ Error: " . ($res['error'] ?? 'Error desconocido'));
             }
-            return 0;
+            return $res['ok'] ? 0 : 1;
         }
 
-        // Caso 3: Listar convocatorias disponibles en GREEN
-        $this->info("Consultando convocatorias disponibles en GREEN...");
-        $res = $service->listarConvocatorias();
+        // Caso 3: Listar convocatorias votables (GET /votacion/convocatorias)
+        $this->info("Consultando convocatorias votables (GET /votacion/convocatorias)...");
+        $res = $service->listarConvocatoriasVotables();
 
         if (!$res['ok']) {
             $this->error("Error conectando con la API de GREEN: " . ($res['error'] ?? 'Error de conexión'));
-            $this->warn("Verifique que GREEN_PP_BASE_URL esté accesible y el token sea válido.");
             return 1;
         }
 
         $convocatorias = $res['data'] ?? [];
-
         if (empty($convocatorias)) {
-            $this->warn("No se encontraron convocatorias en la API de GREEN.");
+            $this->warn("No se encontraron convocatorias votables en la API.");
             return 0;
         }
 
         $rows = [];
         foreach ($convocatorias as $c) {
-            $estado = is_array($c['estado'] ?? null) ? ($c['estado']['nombre'] ?? 'N/A') : ($c['estado'] ?? 'N/A');
-            $tipo = is_array($c['tipo'] ?? null) ? ($c['tipo']['nombre'] ?? 'N/A') : ($c['tipo'] ?? 'N/A');
-            $comunasCount = is_array($c['comunas'] ?? null) ? count($c['comunas']) : 0;
+            $estado = is_array($c['estado'] ?? null) ? ($c['estado']['codigo'] ?? 'N/A') : ($c['estado'] ?? 'N/A');
+            $comunas = is_array($c['comunas'] ?? null) ? implode(', ', array_column($c['comunas'], 'nombre')) : 'N/A';
+            $ganador = !empty($c['resultado']['id_postulacion']) ? '#' . $c['resultado']['id_postulacion'] : 'Pendiente';
 
             $rows[] = [
                 $c['id'] ?? 'N/A',
                 $c['nombre'] ?? 'Sin nombre',
-                $tipo,
                 $estado,
                 $c['fecha_apertura'] ?? 'N/A',
                 $c['fecha_cierre'] ?? 'N/A',
-                $comunasCount,
-                $c['total_postulaciones'] ?? 0,
+                $comunas,
+                $c['total_viables'] ?? 0,
+                $ganador,
             ];
         }
 
         $this->table(
-            ['ID', 'Nombre', 'Tipo', 'Estado', 'Apertura', 'Cierre', 'Comunas', 'Postulaciones'],
+            ['ID', 'Nombre', 'Estado', 'Apertura', 'Cierre', 'Comunas', 'Viables', 'Ganador'],
             $rows
         );
 
-        $this->info("Para sincronizar una convocatoria ejecute:");
-        $this->line("  php artisan pp:sincronizar --id=<ID_CONVOCATORIA>");
+        $this->info("Comandos disponibles:");
+        $this->line("  php artisan pp:sincronizar --id=<ID> --solo-temp");
+        $this->line("  php artisan pp:sincronizar --id=<ID> --evento-vigencia=<EVENTO_ID>");
+        $this->line("  php artisan pp:sincronizar --enviar-ganador=<ID_CONV> --postulacion=<ID_POST>");
 
         return 0;
     }
 }
-
