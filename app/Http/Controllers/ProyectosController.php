@@ -559,6 +559,7 @@ class ProyectosController extends Controller
         }
 
         $proyecto = Proyectos::with($relations)->findOrFail($id);
+        Tipo_proyectos::asignarImagenesAleatoriasPruebas([$proyecto]);
 
         // Obtener el primer evento asociado al proyecto
         $hashProyecto = Hash_proyectos::where('id_proyecto', $id)->first();

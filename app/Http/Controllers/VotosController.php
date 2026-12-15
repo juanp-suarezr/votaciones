@@ -10,6 +10,7 @@ use App\Models\Hash_proyectos;
 use App\Models\Hash_votantes;
 use App\Models\Informacion_votantes;
 use App\Models\Proyectos;
+use App\Models\Tipo_proyectos;
 use App\Models\Votos;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -79,23 +80,27 @@ class VotosController extends Controller
             );
         } else if (strpos(RequestFacade::input('tipo_evento'), 'Proyecto') !== false) {
 
+            $proyectosVotacion = Hash_proyectos::query()
+                ->when(RequestFacade::input('evento') || RequestFacade::input('subtipo_user'), function ($query) {
+                    $evento = RequestFacade::input('evento');
+                    $subtipo_user = RequestFacade::input('subtipo_user');
+
+                    $query->where('id_evento', $evento)
+                    ->whereHas('proyecto', function ($query) use ($subtipo_user) {
+                        $query->where('subtipo', 'like', '%' . $subtipo_user . '%')
+                            ->where('estado', 1);
+                    });
+                })->with('proyecto.tipo_proyecto')->get();
+
+            Tipo_proyectos::asignarImagenesAleatoriasPruebas($proyectosVotacion);
+
             return Inertia::render(
 
                 'Votos/Proyectos',
 
                 [
 
-                    'proyectos' => Hash_proyectos::query()
-                        ->when(RequestFacade::input('evento') || RequestFacade::input('subtipo_user'), function ($query) {
-                            $evento = RequestFacade::input('evento');
-                            $subtipo_user = RequestFacade::input('subtipo_user');
-
-                            $query->where('id_evento', $evento)
-                            ->whereHas('proyecto', function ($query) use ($subtipo_user) {
-                                $query->where('subtipo', 'like', '%' . $subtipo_user . '%')
-                                    ->where('estado', 1);
-                            });
-                        })->with('proyecto.tipo_proyecto')->get(),
+                    'proyectos' => $proyectosVotacion,
 
 
                     'votante' => $infoVotante,
@@ -204,23 +209,27 @@ class VotosController extends Controller
 
 
 
+        $proyectosJurado = Hash_proyectos::query()
+            ->when(RequestFacade::input('evento') || RequestFacade::input('subtipo_user'), function ($query) {
+                $evento = RequestFacade::input('evento');
+                $subtipo_user = RequestFacade::input('subtipo_user');
+
+                $query->where('id_evento', $evento)
+                ->whereHas('proyecto', function ($query) use ($subtipo_user) {
+                    $query->where('subtipo', 'like', '%' . $subtipo_user . '%')
+                        ->where('estado', 1);
+                });
+            })->with('proyecto.tipo_proyecto')->get();
+
+        Tipo_proyectos::asignarImagenesAleatoriasPruebas($proyectosJurado);
+
         return Inertia::render(
 
             'Votos/ProyectosJurados',
 
             [
 
-                'proyectos' => Hash_proyectos::query()
-                    ->when(RequestFacade::input('evento') || RequestFacade::input('subtipo_user'), function ($query) {
-                        $evento = RequestFacade::input('evento');
-                        $subtipo_user = RequestFacade::input('subtipo_user');
-
-                        $query->where('id_evento', $evento)
-                        ->whereHas('proyecto', function ($query) use ($subtipo_user) {
-                            $query->where('subtipo', 'like', '%' . $subtipo_user . '%')
-                                ->where('estado', 1);
-                        });
-                    })->with('proyecto.tipo_proyecto')->get(),
+                'proyectos' => $proyectosJurado,
 
 
                 'votante' => $infoVotante,
