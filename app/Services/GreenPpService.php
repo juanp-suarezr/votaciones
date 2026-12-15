@@ -23,6 +23,13 @@ use Illuminate\Support\Str;
 
 class GreenPpService
 {
+    public const TIPOS_EVENTO_PP_DEFAULT = [
+        'Votante',
+        'Proyecto',
+        'Presupuesto Participativo',
+        'withBanner',
+    ];
+
     protected string $baseUrl;
     protected string $token;
     protected int $timeout;
@@ -397,13 +404,15 @@ class GreenPpService
                 'nombre' => $nombreLimpio,
                 'descripcion' => $descripcion ?: "Votaciones de proyectos de {$nombreLimpio}.",
                 'dependencias' => $eventoPadre->dependencias ?: 'Secretaría de Planeación - Presupuesto Participativo',
-                'tipos' => 'Proyecto',
+                'tipos' => implode('|', self::TIPOS_EVENTO_PP_DEFAULT),
                 'evento_padre' => 0,
                 'fecha_inicio' => $inicio,
                 'fecha_fin' => $fin,
                 'estado' => $estado,
             ]);
             $fueCreado = true;
+        } else {
+            $this->asegurarTiposEventoPp($eventoHijo);
         }
 
         Hash_eventos_hijos::firstOrCreate([
@@ -455,7 +464,8 @@ class GreenPpService
                     'error' => "El evento de vigencia #{$idEventoVigencia} no existe.",
                 ];
             }
-            // Asegurar vínculo con el Evento Padre
+            // Asegurar vínculo con el Evento Padre y tipos estándar de PP
+            $this->asegurarTiposEventoPp($eventoVigencia);
             $eventoPadre = $this->resolverEventoPadreInstitucional();
             Hash_eventos_hijos::firstOrCreate([
                 'id_evento_padre' => $eventoPadre->id,
@@ -1154,7 +1164,7 @@ class GreenPpService
                 'nombre' => 'Presupuesto Participativo',
                 'descripcion' => 'Evento Padre Institucional de Presupuesto Participativo de la Alcaldía de Pereira.',
                 'dependencias' => 'Secretaría de Planeación - Presupuesto Participativo',
-                'tipos' => 'Proyecto',
+                'tipos' => implode('|', self::TIPOS_EVENTO_PP_DEFAULT),
                 'evento_padre' => 1,
                 'fecha_inicio' => Carbon::now()->startOfYear()->format('Y-m-d H:i:s'),
                 'fecha_fin' => Carbon::now()->endOfYear()->format('Y-m-d H:i:s'),
@@ -1168,6 +1178,27 @@ class GreenPpService
         }
 
         return $padre;
+    }
+
+    /**
+     * Garantiza que el evento de Presupuesto Participativo contenga los tipos requeridos:
+     * Votante|Proyecto|Presupuesto Participativo|withBanner (sin duplicar ni perder otros existentes).
+     */
+    protected function asegurarTiposEventoPp(Eventos $evento): void
+    {
+        $actuales = collect(explode('|', (string) $evento->tipos))
+            ->map(fn ($t) => trim($t))
+            ->filter(fn ($t) => $t !== '' && strtoupper($t) !== 'NA')
+            ->values()
+            ->all();
+
+        $fusionados = array_values(array_unique(array_merge($actuales, self::TIPOS_EVENTO_PP_DEFAULT)));
+        $nuevoValor = implode('|', $fusionados);
+
+        if ($evento->tipos !== $nuevoValor) {
+            $evento->tipos = $nuevoValor;
+            $evento->save();
+        }
     }
 
     /**
