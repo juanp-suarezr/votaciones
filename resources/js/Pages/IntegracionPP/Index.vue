@@ -8,9 +8,18 @@
       <div class="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 rounded-3xl p-6 md:p-8 text-white shadow-xl border border-slate-700/50">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div class="space-y-2">
-            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-bold tracking-wider uppercase">
-              <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              API Voto Electrónico · Gobtech / GREEN (v1)
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-bold tracking-wider uppercase">
+                <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                API Voto Electrónico · Gobtech / GREEN (v1)
+              </div>
+              <div
+                v-if="app_pruebas"
+                class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/50 text-amber-200 text-xs font-black tracking-wider uppercase"
+              >
+                <BeakerIcon class="h-3.5 w-3.5 text-amber-300" />
+                MODO PRUEBAS ACTIVO (APP_PRUEBAS=true)
+              </div>
             </div>
             <h1 class="text-2xl md:text-3xl font-black tracking-tight text-white">
               Integración Presupuesto Participativo
@@ -61,6 +70,63 @@
         <span>{{ $page.props.errors.error }}</span>
       </div>
 
+      <!-- Tarjeta de Verificación Inmediata de Envío PUT (Evidencia visual de que el PUT funciona) -->
+      <div
+        v-if="evidenciaPutActiva && (app_pruebas || evidenciaPutActiva.ok)"
+        :class="[
+          'rounded-2xl border p-4 shadow-sm space-y-2 text-xs',
+          evidenciaPutActiva.ok
+            ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+            : 'bg-amber-50 border-amber-300 text-amber-950'
+        ]"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-black text-sm">
+            <CheckCircleIcon v-if="evidenciaPutActiva.ok" class="h-5 w-5 text-emerald-600 shrink-0" />
+            <ExclamationTriangleIcon v-else class="h-5 w-5 text-amber-600 shrink-0" />
+            <span>
+              {{
+                evidenciaPutActiva.ok
+                  ? 'PUT VERIFICADO Y CONFIRMADO POR GOBTECH — ESTADO DEL PROYECTO ACTUALIZADO A GANADOR'
+                  : 'RESULTADO DEL ÚLTIMO INTENTO PUT HACIA GOBTECH'
+              }}
+            </span>
+          </div>
+          <span
+            :class="[
+              'px-2.5 py-0.5 rounded-full font-mono font-black text-xs',
+              evidenciaPutActiva.ok ? 'bg-emerald-700 text-white' : 'bg-amber-700 text-white'
+            ]"
+          >
+            HTTP {{ evidenciaPutActiva.http_status || 'ERR' }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[11px] bg-white/80 rounded-xl p-3 border border-black/5">
+          <div class="md:col-span-3 break-all">
+            <span class="text-gray-500">Endpoint:</span>
+            <strong class="text-slate-900 ml-1">PUT {{ evidenciaPutActiva.endpoint }}</strong>
+          </div>
+          <div><span class="text-gray-500">Convocatoria:</span> <strong>#{{ evidenciaPutActiva.id_convocatoria }}</strong></div>
+          <div><span class="text-gray-500">Postulación Ganadora:</span> <strong class="text-purple-800">#{{ evidenciaPutActiva.id_postulacion }}</strong></div>
+          <div class="truncate"><span class="text-gray-500">X-Request-Id:</span> <strong>{{ evidenciaPutActiva.request_id || 'N/A' }}</strong></div>
+          <div v-if="evidenciaPutActiva.data?.ronda_viabilidad">
+            <span class="text-gray-500">Ronda Viabilidad:</span> <strong>#{{ evidenciaPutActiva.data.ronda_viabilidad }}</strong>
+          </div>
+          <div v-if="evidenciaPutActiva.data?.registrado_en" class="md:col-span-2">
+            <span class="text-gray-500">Registrado en Gobtech:</span> <strong>{{ formatearFecha(evidenciaPutActiva.data.registrado_en) }}</strong>
+          </div>
+          <div v-if="evidenciaPutActiva.error" class="md:col-span-3 text-rose-700 font-semibold">
+            Detalle: {{ evidenciaPutActiva.error }}
+          </div>
+        </div>
+
+        <details class="text-[11px]">
+          <summary class="cursor-pointer font-bold underline">Ver respuesta JSON exacta devuelta por Gobtech</summary>
+          <pre class="mt-2 p-3 rounded-xl bg-slate-900 text-emerald-300 overflow-x-auto text-[10px]">{{ JSON.stringify(evidenciaPutActiva.respuesta || evidenciaPutActiva.respuesta_json || evidenciaPutActiva.respuesta_raw, null, 2) }}</pre>
+        </details>
+      </div>
+
       <!-- Navegación por Pestañas -->
       <div class="flex border-b border-gray-200 gap-2 overflow-x-auto pb-1.5 text-xs sm:text-sm font-semibold">
         <button
@@ -102,7 +168,7 @@
           ]"
         >
           <TrophyIcon class="h-4 w-4" />
-          3. Escrutinio y Envío Ganador ({{ escrutinio_convocatorias.length }})
+          {{ app_pruebas ? '3. Escrutinio, Simulador y PUT' : '3. Escrutinio Consolidado' }} ({{ escrutinio_convocatorias.length }})
         </button>
 
         <button
@@ -153,11 +219,12 @@
             </div>
             <div class="flex items-center gap-2">
               <button
+                v-if="app_pruebas"
                 @click="abrirModalImportarManual"
-                class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                class="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-xl text-xs font-bold flex items-center gap-1.5"
               >
                 <ArrowDownTrayIcon class="h-3.5 w-3.5" />
-                Importar por ID
+                Importar por ID (Pruebas)
               </button>
               <button
                 @click="recargarConvocatorias"
@@ -463,24 +530,33 @@
       </div>
 
       <!-- ======================================================== -->
-      <!-- PESTAÑA 3: ESCRUTINIO Y ENVÍO DE GANADOR (PUT OFICIAL)   -->
+      <!-- PESTAÑA 3: ESCRUTINIO, SIMULADOR Y ENVÍO PUT (PRUEBAS)   -->
       <!-- ======================================================== -->
       <div v-else-if="activeTab === 'ganadores'" class="space-y-4">
         <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 class="text-base font-bold text-gray-900">Escrutinio Consolidado por Convocatoria y Despacho del Ganador</h2>
+            <h2 class="text-base font-bold text-gray-900">
+              {{ app_pruebas ? 'Escrutinio, Simulación de Votos y Pruebas de Envío PUT' : 'Escrutinio Consolidado por Convocatoria' }}
+            </h2>
             <p class="text-xs text-gray-500">
-              Suma votos <strong>Virtuales + Físicos</strong>. Envía un <strong>único ganador por convocatoria</strong> vía
-              <code class="bg-gray-100 px-1.5 py-0.5 rounded text-[11px]">PUT /api/v1/pp/votacion/convocatorias/{id}/resultado</code> (solo cuando la convocatoria está <code class="bg-indigo-50 text-indigo-800 px-1 rounded font-bold">CERRADA</code>).
+              Suma votos <strong>Virtuales + Físicos</strong><span v-if="app_pruebas"> + <strong>Simulados de Prueba</strong></span>.
+              <span v-if="app_pruebas">
+                Al ejecutar el <code class="bg-gray-100 px-1.5 py-0.5 rounded text-[11px]">PUT /api/v1/pp/votacion/convocatorias/{id}/resultado</code>, el estado del proyecto ganador queda marcado como enviado en VOTA YA.
+              </span>
+              <span v-else>
+                Vista de solo lectura en producción (las herramientas de simulación y envío manual PUT solo se muestran con <code>APP_PRUEBAS=true</code>).
+              </span>
             </p>
           </div>
-          <button
-            @click="abrirModalEnviarManual"
-            class="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold shadow-sm inline-flex items-center gap-1.5"
-          >
-            <PaperAirplaneIcon class="h-3.5 w-3.5" />
-            Envío Manual PUT
-          </button>
+          <div v-if="app_pruebas" class="flex flex-wrap items-center gap-2">
+            <button
+              @click="abrirModalEnviarManual"
+              class="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold shadow-sm inline-flex items-center gap-1.5"
+            >
+              <PaperAirplaneIcon class="h-3.5 w-3.5" />
+              Envío Manual PUT (Pruebas)
+            </button>
+          </div>
         </div>
 
         <div v-if="escrutinio_convocatorias.length === 0" class="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-500 text-sm">
@@ -511,28 +587,40 @@
                     Estado GREEN: {{ conv.convocatoria_estado }}
                   </span>
                 </div>
-                <div class="text-xs text-gray-500">
-                  Vigencia Local: <strong class="text-gray-700">{{ conv.evento_vigencia_nombre }}</strong> ·
-                  Total Votos Consolidados: <strong class="text-emerald-700">{{ conv.total_votos_convocatoria }}</strong>
+                <div class="text-xs text-gray-500 flex flex-wrap items-center gap-x-2">
+                  <span>Vigencia Local: <strong class="text-gray-700">{{ conv.evento_vigencia_nombre }}</strong></span>
+                  <span>·</span>
+                  <span>Total Votos: <strong class="text-emerald-700">{{ conv.total_votos_convocatoria }}</strong></span>
+                  <span v-if="conv.total_votos_simulados > 0" class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                    Incluye {{ conv.total_votos_simulados }} simulados
+                  </span>
                 </div>
               </div>
 
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <span
                   v-if="conv.ganador_registrado_green || conv.resultado_live_green"
                   class="px-3 py-1.5 rounded-xl bg-purple-100 border border-purple-200 text-purple-900 text-xs font-bold inline-flex items-center gap-1.5"
                 >
                   <CheckCircleIcon class="h-4 w-4 text-purple-700" />
-                  Ganador en GREEN: Postulación #{{ conv.resultado_live_green?.id_postulacion || conv.ganador_registrado_green?.id_postulacion_green }}
+                  Estado Enviado a GREEN: Postulación #{{ conv.resultado_live_green?.id_postulacion || conv.ganador_registrado_green?.id_postulacion_green }}
                 </span>
 
                 <button
-                  v-if="conv.ganador_sugerido && !conv.hay_empate_primer_lugar"
+                  v-if="app_pruebas && conv.total_votos_simulados > 0"
+                  @click="limpiarVotosSimulados(conv.id_convocatoria_green)"
+                  class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold"
+                >
+                  Limpiar Simulados ({{ conv.total_votos_simulados }})
+                </button>
+
+                <button
+                  v-if="app_pruebas && conv.ganador_sugerido && !conv.hay_empate_primer_lugar"
                   @click="abrirConfirmacionGanador(conv, conv.ganador_sugerido)"
                   class="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-black shadow-sm inline-flex items-center gap-1.5"
                 >
                   <PaperAirplaneIcon class="h-3.5 w-3.5" />
-                  {{ (conv.ganador_registrado_green || conv.resultado_live_green) ? 'Re-confirmar Ganador (Idempotente)' : 'Enviar Ganador #1 a GREEN (PUT)' }}
+                  {{ (conv.ganador_registrado_green || conv.resultado_live_green) ? 'Re-verificar PUT (Idempotente)' : 'Enviar Ganador #1 (PUT)' }}
                 </button>
               </div>
             </div>
@@ -540,11 +628,11 @@
             <!-- Alerta de empate o convocatoria abierta -->
             <div v-if="conv.hay_empate_primer_lugar" class="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-2">
               <ExclamationTriangleIcon class="h-4 w-4 text-amber-600 shrink-0" />
-              <span>Existe empate en el primer lugar. Seleccione manualmente el ganador oficial en la tabla tras aplicar el criterio de desempate.</span>
+              <span>Existe empate en el primer lugar. Simule votos adicionales o seleccione manualmente el ganador oficial.</span>
             </div>
-            <div v-if="conv.convocatoria_estado !== 'CERRADA'" class="px-4 py-2 bg-sky-50 border-b border-sky-200 text-sky-900 text-[11px] flex items-center gap-2">
+            <div v-if="app_pruebas && conv.convocatoria_estado !== 'CERRADA'" class="px-4 py-2 bg-sky-50 border-b border-sky-200 text-sky-900 text-[11px] flex items-center gap-2">
               <InformationCircleIcon class="h-4 w-4 text-sky-600 shrink-0" />
-              <span>Regla API Gobtech: La convocatoria debe estar en estado <strong>CERRADA</strong> en GREEN para aceptar el PUT del ganador (si se envía antes responderá HTTP 409 <code>CONVOCATORIA_NO_CERRADA</code>).</span>
+              <span>Regla API Gobtech: La convocatoria debe estar en estado <strong>CERRADA</strong> en GREEN para aceptar el PUT del ganador (de lo contrario devolverá HTTP 409 <code>CONVOCATORIA_NO_CERRADA</code>).</span>
             </div>
 
             <!-- Tabla de Proyectos Rankeados -->
@@ -554,12 +642,13 @@
                   <tr>
                     <th class="py-2.5 px-4">Pos.</th>
                     <th class="py-2.5 px-4">ID Post. GREEN</th>
-                    <th class="py-2.5 px-4">Proyecto</th>
+                    <th class="py-2.5 px-4">Proyecto y Estado PP</th>
                     <th class="py-2.5 px-4">Comuna</th>
                     <th class="py-2.5 px-4 text-center">Virtuales</th>
                     <th class="py-2.5 px-4 text-center">Físicos</th>
-                    <th class="py-2.5 px-4 text-center">Total Votos</th>
-                    <th class="py-2.5 px-4 text-right">Acción</th>
+                    <th v-if="app_pruebas || conv.total_votos_simulados > 0" class="py-2.5 px-4 text-center text-amber-700">Simulados</th>
+                    <th class="py-2.5 px-4 text-center">Total</th>
+                    <th class="py-2.5 px-4 text-right">{{ app_pruebas ? 'Simular / PUT' : 'Presentación' }}</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
@@ -582,23 +671,59 @@
                       #{{ p.id_postulacion_green }}
                     </td>
                     <td class="py-2.5 px-4 font-semibold text-gray-900">
-                      <span v-if="p.numero_tarjeton" class="text-[10px] font-mono bg-gray-100 px-1.5 py-0.5 rounded mr-1">T#{{ p.numero_tarjeton }}</span>
-                      {{ p.nombre }}
-                      <span v-if="p.es_ganadora_green" class="ml-1.5 px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px] font-bold">
-                        GANADOR GREEN
-                      </span>
+                      <div>
+                        <span v-if="p.numero_tarjeton" class="text-[10px] font-mono bg-gray-100 px-1.5 py-0.5 rounded mr-1">T#{{ p.numero_tarjeton }}</span>
+                        {{ p.nombre }}
+                      </div>
+                      <div v-if="p.es_ganadora_green" class="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-200 text-[10px] font-black">
+                          ✓ ESTADO ENVIADO Y CAMBIADO: GANADOR
+                        </span>
+                        <span v-if="p.ganador_registrado_en" class="text-[10px] text-gray-500 font-mono">
+                          {{ formatearFecha(p.ganador_registrado_en) }}
+                        </span>
+                      </div>
                     </td>
                     <td class="py-2.5 px-4 text-gray-600">{{ p.comuna }}</td>
                     <td class="py-2.5 px-4 text-center font-mono">{{ p.votos_virtuales }}</td>
                     <td class="py-2.5 px-4 text-center font-mono">{{ p.votos_fisicos }}</td>
+                    <td v-if="app_pruebas || conv.total_votos_simulados > 0" class="py-2.5 px-4 text-center font-mono font-bold text-amber-700">
+                      {{ p.votos_simulados || 0 }}
+                    </td>
                     <td class="py-2.5 px-4 text-center font-mono font-black text-sm text-slate-900">{{ p.total_votos }}</td>
-                    <td class="py-2.5 px-4 text-right">
-                      <button
-                        @click="abrirConfirmacionGanador(conv, p)"
-                        class="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-[11px] font-bold"
+                    <td class="py-2.5 px-4 text-right whitespace-nowrap space-x-1">
+                      <a
+                        :href="route('preview-votacion', p.id_proyecto_local)"
+                        target="_blank"
+                        class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-lg text-[11px] font-bold inline-block"
+                        title="Abrir presentación del proyecto"
                       >
-                        Enviar PUT
-                      </button>
+                        Ver Proyecto
+                      </a>
+                      <template v-if="app_pruebas">
+                        <button
+                          @click="simularVotoRapido(conv, p, 1)"
+                          :disabled="procesando"
+                          class="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg text-[11px] font-black"
+                          title="Simular +1 voto de prueba"
+                        >
+                          +1
+                        </button>
+                        <button
+                          @click="abrirModalSimularVotos(conv, p)"
+                          :disabled="procesando"
+                          class="px-2 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[11px] font-bold"
+                          title="Simular cantidad personalizada de votos"
+                        >
+                          Simular
+                        </button>
+                        <button
+                          @click="abrirConfirmacionGanador(conv, p)"
+                          class="px-2.5 py-1 bg-purple-700 hover:bg-purple-800 text-white rounded-lg text-[11px] font-bold"
+                        >
+                          PUT
+                        </button>
+                      </template>
                     </td>
                   </tr>
                 </tbody>
@@ -632,7 +757,8 @@
                   <th class="py-3 px-4">Detalle del Proyecto</th>
                   <th class="py-3 px-4">Vigencia(s)</th>
                   <th class="py-3 px-4">Comuna (Subtipo)</th>
-                  <th class="py-3 px-4">Estado GREEN</th>
+                  <th class="py-3 px-4">Estado PP / Envío</th>
+                  <th class="py-3 px-4 text-right">Presentación</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 text-gray-700">
@@ -662,14 +788,26 @@
                     {{ p.parametro_detalle?.detalle || ('Subtipo #' + p.subtipo) }}
                   </td>
                   <td class="py-3 px-4">
-                    <span
-                      :class="[
-                        'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
-                        p.estado_green === 'GANADOR' ? 'bg-purple-100 text-purple-800' : 'bg-emerald-100 text-emerald-800'
-                      ]"
-                    >
+                    <div v-if="p.estado_green === 'GANADOR' || p.pp_temp?.es_ganadora_green" class="space-y-0.5">
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-purple-100 text-purple-900 border border-purple-200 inline-block">
+                        ✓ Enviado: GANADOR
+                      </span>
+                      <div v-if="p.pp_temp?.ganador_registrado_en" class="text-[10px] text-gray-500 font-mono">
+                        {{ formatearFecha(p.pp_temp.ganador_registrado_en) }}
+                      </div>
+                    </div>
+                    <span v-else class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800">
                       {{ p.estado_green || 'VIABLE' }}
                     </span>
+                  </td>
+                  <td class="py-3 px-4 text-right">
+                    <a
+                      :href="route('preview-votacion', p.id)"
+                      target="_blank"
+                      class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-lg text-[11px] font-bold inline-block"
+                    >
+                      Ver Presentación
+                    </a>
                   </td>
                 </tr>
               </tbody>
@@ -755,13 +893,13 @@
                   </td>
                   <td class="py-3 px-4 text-right">
                     <button
-                      v-if="l.estado !== 'EXITOSO' && l.tipo === 'OUTBOUND_RESULTADOS'"
+                      v-if="app_pruebas && l.estado !== 'EXITOSO' && l.tipo === 'OUTBOUND_RESULTADOS'"
                       @click="reintentarLog(l.id)"
                       class="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold shadow-sm"
                     >
                       Reintentar PUT
                     </button>
-                    <span v-else class="text-gray-400 italic text-[11px]">OK</span>
+                    <span v-else class="text-gray-400 italic text-[11px]">{{ l.estado === 'EXITOSO' ? 'OK' : 'Solo pruebas' }}</span>
                   </td>
                 </tr>
               </tbody>
@@ -1070,9 +1208,9 @@
     </div>
 
     <!-- ================================================================ -->
-    <!-- MODAL 5: CONFIRMAR Y ENVIAR GANADOR ÚNICO (PUT OFICIAL)          -->
+    <!-- MODAL 5: CONFIRMAR Y ENVIAR GANADOR ÚNICO (PUT OFICIAL - PRUEBAS)-->
     <!-- ================================================================ -->
-    <div v-if="modalEnviarGanadorVisible" class="fixed inset-0 z-50 bg-gray-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div v-if="app_pruebas && modalEnviarGanadorVisible" class="fixed inset-0 z-50 bg-gray-900/60 backdrop-blur-sm flex items-center justify-center p-4">
       <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-gray-100 overflow-hidden">
         <div class="bg-slate-900 p-4 text-white flex justify-between items-center border-b-2 border-purple-500">
           <h3 class="font-bold text-sm">Registrar Ganador en Gobtech (PUT)</h3>
@@ -1116,12 +1254,57 @@
       </div>
     </div>
 
+    <!-- ================================================================ -->
+    <!-- MODAL 6: SIMULAR VOTOS DE PRUEBA (SOLO APP_PRUEBAS=true)         -->
+    <!-- ================================================================ -->
+    <div v-if="app_pruebas && modalSimularVotosVisible" class="fixed inset-0 z-50 bg-gray-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-gray-100 overflow-hidden">
+        <div class="bg-slate-900 p-4 text-white flex justify-between items-center border-b-2 border-amber-400">
+          <h3 class="font-bold text-sm flex items-center gap-1.5">
+            <BeakerIcon class="h-4 w-4 text-amber-300" />
+            Simulador de Votos (APP_PRUEBAS=true)
+          </h3>
+          <button @click="modalSimularVotosVisible = false" class="text-gray-400 hover:text-white font-bold text-lg">&times;</button>
+        </div>
+        <form @submit.prevent="ejecutarSimularVotos" class="p-6 space-y-4 text-xs">
+          <div class="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-[11px]">
+            Los votos generados aquí se marcan como <code>SIMULACION_PP</code> y pueden eliminarse en 1 clic sin afectar votos reales.
+          </div>
+
+          <div v-if="proyectoSimulacion" class="p-3 bg-gray-50 border rounded-xl space-y-1">
+            <div class="font-bold text-gray-900">{{ proyectoSimulacion.nombre }}</div>
+            <div class="text-[11px] text-gray-600">
+              Postulación PP: <strong>#{{ proyectoSimulacion.id_postulacion_green }}</strong> ·
+              Votos actuales: <strong>{{ proyectoSimulacion.total_votos }}</strong>
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-bold text-gray-700 uppercase mb-1">Cantidad de Votos a Simular (1 - 500)</label>
+            <input type="number" min="1" max="500" v-model="formSimular.cantidad" required class="w-full text-xs rounded-xl border-gray-300 font-mono" />
+            <div class="flex gap-2 mt-2">
+              <button type="button" v-for="n in [1, 5, 10, 25, 50]" :key="n" @click="formSimular.cantidad = n" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-[11px]">
+                +{{ n }}
+              </button>
+            </div>
+          </div>
+
+          <div class="pt-3 border-t flex justify-end gap-2">
+            <button type="button" @click="modalSimularVotosVisible = false" class="px-4 py-2 text-gray-600 font-bold">Cancelar</button>
+            <button type="submit" :disabled="procesando" class="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-md disabled:opacity-50">
+              {{ procesando ? 'Simulando...' : 'Inyectar Votos Simulados' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
   </AuthenticatedLayout>
 </template>
 
 <script setup>
 import { ref, computed, watch } from 'vue';
-import { Head, router } from '@inertiajs/vue3';
+import { Head, router, usePage } from '@inertiajs/vue3';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import {
   BuildingLibraryIcon,
@@ -1139,9 +1322,14 @@ import {
   PencilSquareIcon,
   PlusCircleIcon,
   CheckBadgeIcon,
+  BeakerIcon,
 } from '@heroicons/vue/24/solid';
 
+const page = usePage();
+
 const props = defineProps({
+  app_pruebas: { type: Boolean, default: false },
+  ultimo_put: { type: Object, default: null },
   conexion_ok: Boolean,
   conexion_error: String,
   conexion_endpoint: String,
@@ -1159,6 +1347,10 @@ const props = defineProps({
 
 const activeTab = ref('convocatorias');
 const procesando = ref(false);
+
+const evidenciaPutActiva = computed(() => {
+  return page.props.flash?.put_verificacion || props.ultimo_put || null;
+});
 
 // Filtros y selección de Bandeja Temporal
 const filtroEstadoTemp = ref('TODOS');
@@ -1260,6 +1452,14 @@ const formEnvio = ref({
   id_postulacion: null,
   id_evento: null,
   en_cola: false,
+});
+
+const modalSimularVotosVisible = ref(false);
+const proyectoSimulacion = ref(null);
+const formSimular = ref({
+  id_proyecto: null,
+  id_evento: null,
+  cantidad: 10,
 });
 
 // Acciones
@@ -1429,6 +1629,53 @@ const ejecutarEnvioGanador = () => {
     onFinish: () => {
       procesando.value = false;
       modalEnviarGanadorVisible.value = false;
+    },
+  });
+};
+
+const abrirModalSimularVotos = (conv, proyecto) => {
+  proyectoSimulacion.value = proyecto;
+  formSimular.value = {
+    id_proyecto: proyecto.id_proyecto_local,
+    id_evento: conv.id_evento_vigencia || null,
+    cantidad: 10,
+  };
+  modalSimularVotosVisible.value = true;
+};
+
+const simularVotoRapido = (conv, proyecto, cantidad) => {
+  procesando.value = true;
+  router.post(route('pp-integracion.simular-votos'), {
+    id_proyecto: proyecto.id_proyecto_local,
+    id_evento: conv.id_evento_vigencia || null,
+    cantidad,
+  }, {
+    preserveScroll: true,
+    onFinish: () => {
+      procesando.value = false;
+    },
+  });
+};
+
+const ejecutarSimularVotos = () => {
+  procesando.value = true;
+  router.post(route('pp-integracion.simular-votos'), formSimular.value, {
+    preserveScroll: true,
+    onFinish: () => {
+      procesando.value = false;
+      modalSimularVotosVisible.value = false;
+    },
+  });
+};
+
+const limpiarVotosSimulados = (idConvocatoria) => {
+  if (!confirm(`¿Eliminar todos los votos simulados (SIMULACION_PP) de la Convocatoria #${idConvocatoria}?`)) return;
+  procesando.value = true;
+  router.delete(route('pp-integracion.limpiar-votos-simulados'), {
+    data: { id_convocatoria: idConvocatoria },
+    preserveScroll: true,
+    onFinish: () => {
+      procesando.value = false;
     },
   });
 };

@@ -509,6 +509,8 @@ Route::group(['middleware' => ['auth']], function () {
         Route::post('/pp-integracion/sincronizar', [\App\Http\Controllers\PpIntegracionController::class, 'sincronizar'])->name('pp-integracion.sincronizar');
         Route::post('/pp-integracion/enviar-ganadores', [\App\Http\Controllers\PpIntegracionController::class, 'enviarResultados'])->name('pp-integracion.enviar-ganadores');
         Route::post('/pp-integracion/reintentar/{id}', [\App\Http\Controllers\PpIntegracionController::class, 'reintentar'])->name('pp-integracion.reintentar');
+        Route::post('/pp-integracion/simular-votos', [\App\Http\Controllers\PpIntegracionController::class, 'simularVotos'])->name('pp-integracion.simular-votos');
+        Route::delete('/pp-integracion/limpiar-votos-simulados', [\App\Http\Controllers\PpIntegracionController::class, 'limpiarVotosSimulados'])->name('pp-integracion.limpiar-votos-simulados');
     });
     
 });

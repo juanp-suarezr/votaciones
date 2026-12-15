@@ -8,6 +8,7 @@ use App\Models\Hash_votantes;
 use App\Models\Informacion_votantes;
 use App\Models\Parametros;
 use App\Models\ParametrosDetalle;
+use App\Models\PpIntegracionLog;
 use App\Models\Proyectos;
 use App\Models\Tipo_proyectos;
 use App\Models\Tipos;
@@ -61,6 +62,7 @@ class ProyectosController extends Controller
                     ->with('parametroDetalle')
                     ->with('tipo_proyecto')
                     ->with('hash_proyectos')
+                    ->with('ppTemp:id,id_postulacion_green,id_convocatoria_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado')
                     ->paginate(5)
                     ->withQueryString(),
 
@@ -273,8 +275,11 @@ class ProyectosController extends Controller
 
     public function previewProyecto($id)
     {
-        $proyecto = Proyectos::with('tipo_proyecto')
-        ->findOrFail($id);
+        $proyecto = Proyectos::with([
+            'tipo_proyecto',
+            'parametroDetalle',
+            'ppTemp:id,id_postulacion_green,id_convocatoria_green,convocatoria_nombre,convocatoria_estado,viabilidad_ronda,es_ganadora_green,ganador_registrado_en,request_id_envio',
+        ])->findOrFail($id);
 
         // Obtener el primer evento asociado al proyecto
         $hashProyecto = Hash_proyectos::where('id_proyecto', $id)->first();
@@ -284,8 +289,35 @@ class ProyectosController extends Controller
 
         $evento = Eventos::findOrFail($hashProyecto->id_evento)->nombre;
 
-        
+        $ppEnvioEstado = null;
+        if ($proyecto->id_postulacion_green) {
+            $ultimoLogPut = PpIntegracionLog::where('tipo', 'OUTBOUND_RESULTADOS')
+                ->where('id_postulacion_green', $proyecto->id_postulacion_green)
+                ->whereIn('http_status', [200, 201])
+                ->orderBy('id', 'desc')
+                ->first();
 
-        return Inertia::render('Proyectos/PreviewVotacion', compact('proyecto', 'evento'));
+            $enviado = ($proyecto->estado_green === 'GANADOR')
+                || (bool) $proyecto->ppTemp?->es_ganadora_green
+                || (bool) $ultimoLogPut;
+
+            $ppEnvioEstado = [
+                'vinculado_pp' => true,
+                'id_postulacion_green' => $proyecto->id_postulacion_green,
+                'id_convocatoria_green' => $proyecto->id_convocatoria_green,
+                'estado_green' => $proyecto->estado_green ?: ($enviado ? 'GANADOR' : 'VIABLE'),
+                'estado_enviado_o_cambiado' => $enviado,
+                'http_status' => $ultimoLogPut?->http_status,
+                'request_id' => $proyecto->ppTemp?->request_id_envio ?: $ultimoLogPut?->request_id,
+                'registrado_en' => $proyecto->ppTemp?->ganador_registrado_en?->toIso8601String() ?: $ultimoLogPut?->created_at?->toIso8601String(),
+                'endpoint' => $ultimoLogPut?->endpoint,
+            ];
+        }
+
+        return Inertia::render('Proyectos/PreviewVotacion', [
+            'proyecto' => $proyecto,
+            'evento' => $evento,
+            'pp_envio_estado' => $ppEnvioEstado,
+        ]);
     }
 }

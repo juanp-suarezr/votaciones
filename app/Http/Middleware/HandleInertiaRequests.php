@@ -43,8 +43,10 @@ class HandleInertiaRequests extends Middleware
                     'error' => $request->session()->get('error'),
                     'resumen' => $request->session()->get('resumen'),
                     'success_postulacion' => $request->session()->get('success_postulacion'),
+                    'put_verificacion' => $request->session()->get('put_verificacion'),
                 ];
             },
+            'app_pruebas' => (bool) config('app.pruebas', false),
             'user.roles' => $request->user() ? $request->user()->roles->pluck('name') : [],
             'user.info' => $request->user() ? $request->user()->votantes : [],
             'user.permissions' => $request->user() ? $request->user()->getPermissionsViaRoles()->pluck('name') : [],

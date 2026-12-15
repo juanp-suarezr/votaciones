@@ -37,6 +37,57 @@
             :value="getComuna(proyecto.subtipo)"
             class="!bg-primary text-[8px] sm:text-sm !text-white w-full flex p-2"
           />
+
+          <!-- Indicador de Estado Sincronizado / Enviado a Presupuesto Participativo (Gobtech) -->
+          <div
+            v-if="pp_envio_estado && pp_envio_estado.vinculado_pp"
+            :class="[
+              'mt-3 rounded-xl p-3 border text-xs sm:text-sm shadow-sm',
+              pp_envio_estado.estado_enviado_o_cambiado
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : 'bg-sky-50 border-sky-200 text-sky-900'
+            ]"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-extrabold flex items-center gap-1.5">
+                <span
+                  :class="[
+                    'inline-block h-2.5 w-2.5 rounded-full',
+                    pp_envio_estado.estado_enviado_o_cambiado ? 'bg-emerald-600' : 'bg-sky-500'
+                  ]"
+                ></span>
+                {{
+                  pp_envio_estado.estado_enviado_o_cambiado
+                    ? 'ESTADO ENVIADO Y ACTUALIZADO EN PRESUPUESTO PARTICIPATIVO (GOBTECH)'
+                    : 'PROYECTO SINCRONIZADO DESDE PRESUPUESTO PARTICIPATIVO (GOBTECH)'
+                }}
+              </span>
+              <span
+                :class="[
+                  'px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase',
+                  pp_envio_estado.estado_enviado_o_cambiado
+                    ? 'bg-purple-700 text-white'
+                    : 'bg-sky-200 text-sky-900'
+                ]"
+              >
+                {{ pp_envio_estado.estado_green }}
+              </span>
+            </div>
+            <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] font-mono opacity-90">
+              <div>Convocatoria PP: <strong>#{{ pp_envio_estado.id_convocatoria_green }}</strong></div>
+              <div>Postulación PP: <strong>#{{ pp_envio_estado.id_postulacion_green }}</strong></div>
+              <div v-if="pp_envio_estado.registrado_en">
+                Confirmado el: <strong>{{ formatearFechaPp(pp_envio_estado.registrado_en) }}</strong>
+              </div>
+              <div v-if="pp_envio_estado.http_status">
+                Respuesta PUT: <strong>HTTP {{ pp_envio_estado.http_status }}</strong>
+              </div>
+              <div v-if="pp_envio_estado.request_id" class="sm:col-span-2 truncate">
+                X-Request-Id: <strong>{{ pp_envio_estado.request_id }}</strong>
+              </div>
+            </div>
+          </div>
+
           <!-- proyecto -->
           <div class="mt-4 mx-auto">
             <h2 class="sm:text-4xl text-2xl font-bold capitalize text-justify">
@@ -108,8 +159,23 @@ import SecondaryButton from "@/Components/SecondaryButton.vue";
 
 const props = defineProps({
   proyecto: Object,
-  evento: String
+  evento: String,
+  pp_envio_estado: {
+    type: Object,
+    default: null,
+  },
 });
+
+const formatearFechaPp = (fechaStr) => {
+  if (!fechaStr) return '';
+  return new Date(fechaStr).toLocaleString('es-CO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
 
 const breadcrumbLinks = [{ url: "", text: "Vista Previa de proyecto" }];
 //modales

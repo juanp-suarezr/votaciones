@@ -52,6 +52,21 @@
                     <tr v-for="ev in proyectos.data" :key="ev.id" class="text-gray-700">
                         <td class="border-b border-gray-200 bg-white sm:px-5 sm:py-5 p-2 sm:text-sm text-xs">
                             <p class="text-gray-900 whitespace-no-wrap">{{ ev.detalle }}</p>
+                            <div v-if="ev.id_postulacion_green" class="mt-1 flex flex-wrap items-center gap-1.5">
+                                <span
+                                    v-if="ev.estado_green === 'GANADOR' || ev.pp_temp?.es_ganadora_green"
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-200"
+                                    :title="'Enviado a Gobtech · Conv #' + ev.id_convocatoria_green + ' · Post #' + ev.id_postulacion_green + (ev.pp_temp?.request_id_envio ? ' · Req: ' + ev.pp_temp.request_id_envio : '')"
+                                >
+                                    ✓ Estado enviado a PP: GANADOR (Post #{{ ev.id_postulacion_green }})
+                                </span>
+                                <span
+                                    v-else
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-800 border border-sky-200"
+                                >
+                                    PP Gobtech · Post #{{ ev.id_postulacion_green }} ({{ ev.estado_green || 'VIABLE' }})
+                                </span>
+                            </div>
                         </td>
                         <td class="border-b border-gray-200 bg-white sm:px-5 sm:py-5 p-2 sm:text-sm text-xs">
                             <p class="text-gray-900 whitespace-no-wrap">{{ ev.tipo_proyecto.nombre }}</p>

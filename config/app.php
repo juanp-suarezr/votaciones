@@ -49,6 +49,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Modo Pruebas (Integración y Simuladores)
+    |--------------------------------------------------------------------------
+    |
+    | Habilita herramientas de prueba (simulación de votos, pruebas de PUT
+    | hacia APIs externas, envíos manuales). Debe estar en false o ausente
+    | en producción.
+    |
+    */
+
+    'pruebas' => filter_var(env('APP_PRUEBAS', false), FILTER_VALIDATE_BOOLEAN),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application URL
     |--------------------------------------------------------------------------
     |

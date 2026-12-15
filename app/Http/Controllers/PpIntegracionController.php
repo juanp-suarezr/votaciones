@@ -25,6 +25,17 @@ class PpIntegracionController extends Controller
     }
 
     /**
+     * Garantiza que acciones exclusivas de pruebas (simulador de votos, PUT de pruebas)
+     * solo puedan ejecutarse cuando APP_PRUEBAS=true en el archivo .env.
+     */
+    protected function asegurarModoPruebas(): void
+    {
+        if (!config('app.pruebas', false)) {
+            abort(403, 'Esta acción de integración/pruebas solo está disponible cuando APP_PRUEBAS=true en el archivo .env.');
+        }
+    }
+
+    /**
      * Panel de control de la integración con Presupuesto Participativo (Voto Electrónico)
      */
     public function index(Request $request)
@@ -63,7 +74,12 @@ class PpIntegracionController extends Controller
 
         // 3. Proyectos sincronizados en la BD definitiva (`proyectos`)
         $proyectosSincronizados = Proyectos::whereNotNull('id_postulacion_green')
-            ->with(['parametroDetalle:id,detalle', 'tipo_proyecto:id,nombre', 'hash_proyectos.evento:id,nombre,estado'])
+            ->with([
+                'parametroDetalle:id,detalle',
+                'tipo_proyecto:id,nombre',
+                'hash_proyectos.evento:id,nombre,estado',
+                'ppTemp:id,id_postulacion_green,es_ganadora_green,ganador_registrado_en,request_id_envio,convocatoria_estado',
+            ])
             ->orderBy('id', 'desc')
             ->paginate(15, ['*'], 'page_proyectos');
 
@@ -112,6 +128,8 @@ class PpIntegracionController extends Controller
             ->get(['id', 'nombre', 'estado', 'fecha_inicio', 'fecha_fin']);
 
         return Inertia::render('IntegracionPP/Index', [
+            'app_pruebas' => (bool) config('app.pruebas', false),
+            'ultimo_put' => $this->greenService->obtenerUltimoResultadoPut(),
             'conexion_ok' => $resultadoConvocatorias['ok'],
             'conexion_error' => $resultadoConvocatorias['error'] ?? null,
             'conexion_endpoint' => $resultadoConvocatorias['endpoint'] ?? ($this->greenService->getBaseUrl() . '/votacion/convocatorias'),
@@ -360,11 +378,63 @@ class PpIntegracionController extends Controller
     }
 
     /**
+     * Simula votos de prueba (solo visible y ejecutable si APP_PRUEBAS=true)
+     */
+    public function simularVotos(Request $request)
+    {
+        $this->asegurarModoPruebas();
+
+        $validated = $request->validate([
+            'id_proyecto' => 'required|integer|exists:proyectos,id',
+            'cantidad' => 'required|integer|min:1|max:500',
+            'id_evento' => 'nullable|integer',
+        ]);
+
+        $res = $this->greenService->simularVotosProyecto(
+            (int) $validated['id_proyecto'],
+            (int) $validated['cantidad'],
+            !empty($validated['id_evento']) ? (int) $validated['id_evento'] : null
+        );
+
+        if (!$res['ok']) {
+            return redirect()->back()->withErrors(['error' => $res['error'] ?? 'No se pudieron simular los votos.']);
+        }
+
+        return redirect()->back()->with(
+            'success',
+            "Simulación ejecutada: +{$res['cantidad_agregada']} voto(s) de prueba agregados al proyecto '{$res['proyecto_nombre']}' (Postulación #{$res['id_postulacion_green']})."
+        );
+    }
+
+    /**
+     * Limpia votos simulados de pruebas (solo si APP_PRUEBAS=true)
+     */
+    public function limpiarVotosSimulados(Request $request)
+    {
+        $this->asegurarModoPruebas();
+
+        $validated = $request->validate([
+            'id_convocatoria' => 'nullable|integer',
+            'id_proyecto' => 'nullable|integer',
+        ]);
+
+        $eliminados = $this->greenService->limpiarVotosSimulados(
+            !empty($validated['id_convocatoria']) ? (int) $validated['id_convocatoria'] : null,
+            !empty($validated['id_proyecto']) ? (int) $validated['id_proyecto'] : null
+        );
+
+        return redirect()->back()->with('success', "Limpieza completada: se eliminaron {$eliminados} voto(s) simulados de prueba.");
+    }
+
+    /**
      * Paso Final: Registra el proyecto ganador único de una convocatoria en GREEN / Gobtech.
      * Endpoint oficial: PUT /api/v1/pp/votacion/convocatorias/{id}/resultado { "id_postulacion": int }
+     * Protegido por APP_PRUEBAS=true para evitar disparos en producción mientras esté en fase de pruebas.
      */
     public function enviarResultados(Request $request)
     {
+        $this->asegurarModoPruebas();
+
         $validated = $request->validate([
             'id_convocatoria' => 'required|integer',
             'id_postulacion' => 'nullable|integer',
@@ -404,26 +474,46 @@ class PpIntegracionController extends Controller
         // Envío inmediato con feedback directo de HTTP 201 / 200 / 409 / 422
         $res = $this->greenService->registrarGanadorConvocatoria($idConvocatoria, $idPostulacion, $idEvento, $requestId);
 
+        $verificacionFlash = [
+            'ok' => $res['ok'],
+            'http_status' => $res['status'] ?? 0,
+            'endpoint' => $res['endpoint'] ?? null,
+            'request_id' => $res['request_id'] ?? $requestId,
+            'id_convocatoria' => $idConvocatoria,
+            'id_postulacion' => $idPostulacion,
+            'codigo' => $res['codigo'] ?? null,
+            'data' => $res['data'] ?? null,
+            'resultado_vigente' => $res['resultado_vigente'] ?? null,
+            'respuesta' => $res['respuesta'] ?? null,
+            'error' => $res['error'] ?? null,
+        ];
+
         if ($res['ok']) {
-            $notaIdem = ($res['status'] === 200) ? ' (confirmación idempotente: ya estaba registrado)' : ' (registrado por primera vez)';
-            return redirect()->back()->with(
-                'success',
-                "¡Ganador enviado con éxito! Convocatoria #{$idConvocatoria} -> Postulación #{$idPostulacion} [HTTP {$res['status']}]{$notaIdem}. X-Request-Id: {$res['request_id']}."
-            );
+            $notaIdem = ($res['status'] === 200) ? ' (confirmación idempotente: ya estaba registrado)' : ' (registrado por primera vez en Gobtech)';
+            return redirect()->back()
+                ->with('put_verificacion', $verificacionFlash)
+                ->with(
+                    'success',
+                    "¡PUT exitoso! Ganador enviado y estado actualizado: Convocatoria #{$idConvocatoria} -> Postulación #{$idPostulacion} [HTTP {$res['status']}]{$notaIdem}."
+                );
         }
 
         // Si falló por red/5xx/429, encolar automáticamente reintentos en segundo plano
         if (!empty($res['retryable'])) {
             EnviarResultadosPpJob::dispatch($idConvocatoria, $idPostulacion, $idEvento, $requestId, $res['log_id'] ?? null)
                 ->delay(now()->addMinute());
-            return redirect()->back()->withErrors([
-                'error' => "Error transitorio enviando ganador ({$res['error']}). Se programó reintento automático en cola (Log #{$res['log_id']}).",
-            ]);
+            return redirect()->back()
+                ->with('put_verificacion', $verificacionFlash)
+                ->withErrors([
+                    'error' => "Error transitorio enviando ganador ({$res['error']}). Se programó reintento automático en cola (Log #{$res['log_id']}).",
+                ]);
         }
 
-        return redirect()->back()->withErrors([
-            'error' => "GREEN rechazó el registro del ganador [HTTP {$res['status']}]: {$res['error']}",
-        ]);
+        return redirect()->back()
+            ->with('put_verificacion', $verificacionFlash)
+            ->withErrors([
+                'error' => "GREEN rechazó el registro del ganador [HTTP {$res['status']}]: {$res['error']}",
+            ]);
     }
 
     /**
@@ -431,6 +521,8 @@ class PpIntegracionController extends Controller
      */
     public function reintentar(Request $request, $idLog)
     {
+        $this->asegurarModoPruebas();
+
         $log = PpIntegracionLog::findOrFail($idLog);
 
         if ($log->tipo !== 'OUTBOUND_RESULTADOS') {
@@ -453,14 +545,32 @@ class PpIntegracionController extends Controller
             $log->request_id
         );
 
+        $verificacionFlash = [
+            'ok' => $res['ok'],
+            'http_status' => $res['status'] ?? 0,
+            'endpoint' => $res['endpoint'] ?? null,
+            'request_id' => $res['request_id'] ?? $log->request_id,
+            'id_convocatoria' => (int)$idConvocatoria,
+            'id_postulacion' => (int)$idPostulacion,
+            'codigo' => $res['codigo'] ?? null,
+            'data' => $res['data'] ?? null,
+            'resultado_vigente' => $res['resultado_vigente'] ?? null,
+            'respuesta' => $res['respuesta'] ?? null,
+            'error' => $res['error'] ?? null,
+        ];
+
         if ($res['ok']) {
             $log->estado = 'EXITOSO';
             $log->ultimo_error = null;
             $log->save();
-            return redirect()->back()->with('success', "Reintento exitoso [HTTP {$res['status']}] para Convocatoria #{$idConvocatoria} / Postulación #{$idPostulacion}.");
+            return redirect()->back()
+                ->with('put_verificacion', $verificacionFlash)
+                ->with('success', "Reintento PUT exitoso [HTTP {$res['status']}] para Convocatoria #{$idConvocatoria} / Postulación #{$idPostulacion}.");
         }
 
-        return redirect()->back()->withErrors(['error' => "Reintento fallido [HTTP {$res['status']}]: {$res['error']}"]);
+        return redirect()->back()
+            ->with('put_verificacion', $verificacionFlash)
+            ->withErrors(['error' => "Reintento fallido [HTTP {$res['status']}]: {$res['error']}"]);
     }
 
     /**

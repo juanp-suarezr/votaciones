@@ -45,4 +45,9 @@ class Proyectos extends Model
     {
         return $this->hasMany(Hash_proyectos::class, 'id_proyecto', 'id');
     }
+
+    public function ppTemp()
+    {
+        return $this->hasOne(PpProyectoTemp::class, 'id_postulacion_green', 'id_postulacion_green');
+    }
 }

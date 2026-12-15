@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Eventos;
 use App\Models\Hash_eventos_hijos;
 use App\Models\Hash_proyectos;
+use App\Models\Informacion_votantes;
 use App\Models\ParametrosDetalle;
 use App\Models\PpHomologacionComuna;
 use App\Models\PpIntegracionLog;
@@ -14,6 +15,7 @@ use App\Models\Tipo_proyectos;
 use App\Models\Votos;
 use App\Models\Votos_fisicos;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -656,13 +658,25 @@ class GreenPpService
 
         $proyectoIds = $proyectos->pluck('id')->all();
 
-        // Conteo votos virtuales por proyecto (y por evento si se filtra)
+        // Conteo votos virtuales reales por proyecto (excluyendo simulados)
         $votosVirtualesQuery = Votos::whereIn('id_proyecto', $proyectoIds)
+            ->where(function ($q) {
+                $q->whereNull('tipo')->orWhere('tipo', '!=', 'SIMULACION_PP');
+            })
             ->select('id_proyecto', DB::raw('COUNT(*) as total'));
         if ($idEventoVigencia) {
             $votosVirtualesQuery->where('id_eventos', $idEventoVigencia);
         }
         $votosVirtuales = $votosVirtualesQuery->groupBy('id_proyecto')->pluck('total', 'id_proyecto');
+
+        // Conteo votos simulados de pruebas por proyecto (tipo = 'SIMULACION_PP')
+        $votosSimuladosQuery = Votos::whereIn('id_proyecto', $proyectoIds)
+            ->where('tipo', 'SIMULACION_PP')
+            ->select('id_proyecto', DB::raw('COUNT(*) as total'));
+        if ($idEventoVigencia) {
+            $votosSimuladosQuery->where('id_eventos', $idEventoVigencia);
+        }
+        $votosSimulados = $votosSimuladosQuery->groupBy('id_proyecto')->pluck('total', 'id_proyecto');
 
         // Conteo votos físicos por proyecto (sumando actas de escrutinio físico)
         $votosFisicosQuery = Votos_fisicos::join('acta_escrutino', 'votos_fisicos.id_acta', '=', 'acta_escrutino.id')
@@ -686,8 +700,9 @@ class GreenPpService
             $evRel = $p->hash_proyectos->first();
 
             $virt = (int)($votosVirtuales[$p->id] ?? 0);
+            $sim = (int)($votosSimulados[$p->id] ?? 0);
             $fis = (int)($votosFisicos[$p->id] ?? 0);
-            $total = $virt + $fis;
+            $total = $virt + $fis + $sim;
 
             if (!isset($agrupado[$convId])) {
                 $agrupado[$convId] = [
@@ -707,6 +722,7 @@ class GreenPpService
                     'id_proyecto_local' => $p->id,
                     'nombre' => $p->detalle,
                     'registrado_en' => $temp?->ganador_registrado_en?->toIso8601String(),
+                    'request_id' => $temp?->request_id_envio,
                 ];
             }
 
@@ -718,8 +734,11 @@ class GreenPpService
                 'comuna' => $p->parametroDetalle?->detalle ?: ("Comuna #{$p->subtipo}"),
                 'votos_virtuales' => $virt,
                 'votos_fisicos' => $fis,
+                'votos_simulados' => $sim,
                 'total_votos' => $total,
                 'es_ganadora_green' => (bool)($temp?->es_ganadora_green || $p->estado_green === 'GANADOR'),
+                'ganador_registrado_en' => $temp?->ganador_registrado_en?->toIso8601String(),
+                'request_id_envio' => $temp?->request_id_envio,
             ];
         }
 
@@ -736,6 +755,7 @@ class GreenPpService
             $segundo = $grupo['proyectos'][1] ?? null;
 
             $grupo['total_votos_convocatoria'] = array_sum(array_column($grupo['proyectos'], 'total_votos'));
+            $grupo['total_votos_simulados'] = array_sum(array_column($grupo['proyectos'], 'votos_simulados'));
             $grupo['ganador_sugerido'] = ($lider && $lider['total_votos'] > 0) ? $lider : null;
             $grupo['hay_empate_primer_lugar'] = ($lider && $segundo && $lider['total_votos'] > 0 && $lider['total_votos'] === $segundo['total_votos']);
         }
@@ -743,6 +763,128 @@ class GreenPpService
 
         krsort($agrupado);
         return array_values($agrupado);
+    }
+
+    /**
+     * 4.1.b. Simula votos de prueba (solo habilitado con APP_PRUEBAS=true) para un proyecto sincronizado.
+     * Marca los votos con `tipo = 'SIMULACION_PP'` sin disparar VotosObserver para poder limpiarlos en 1 clic.
+     */
+    public function simularVotosProyecto(int $idProyectoLocal, int $cantidad = 1, ?int $idEvento = null): array
+    {
+        $proyecto = Proyectos::with('hash_proyectos')->find($idProyectoLocal);
+        if (!$proyecto || !$proyecto->id_postulacion_green) {
+            return [
+                'ok' => false,
+                'error' => 'El proyecto no existe o no está vinculado a una postulación de Presupuesto Participativo.',
+            ];
+        }
+
+        $eventoId = $idEvento ?: $proyecto->hash_proyectos->first()?->id_evento;
+        if (!$eventoId) {
+            return [
+                'ok' => false,
+                'error' => 'El proyecto no tiene una vigencia (evento) asociada en hash_proyectos.',
+            ];
+        }
+
+        // Resolver un id_votante válido existente en la tabla votantes para respetar integridad referencial
+        $idVotante = Auth::user()?->votantes?->id
+            ?: Informacion_votantes::orderBy('id', 'asc')->value('id');
+
+        if (!$idVotante) {
+            return [
+                'ok' => false,
+                'error' => 'No existe ningún registro base en la tabla votantes para asociar el voto simulado.',
+            ];
+        }
+
+        $cantidadSegura = max(1, min(500, $cantidad));
+        $ahora = Carbon::now();
+
+        Votos::withoutEvents(function () use ($cantidadSegura, $idVotante, $proyecto, $eventoId, $ahora) {
+            $lote = [];
+            for ($i = 0; $i < $cantidadSegura; $i++) {
+                $lote[] = [
+                    'id_votante' => $idVotante,
+                    'id_candidato' => 0,
+                    'id_proyecto' => $proyecto->id,
+                    'id_eventos' => $eventoId,
+                    'tipo' => 'SIMULACION_PP',
+                    'subtipo' => $proyecto->subtipo,
+                    'isVirtual' => 1,
+                    'estado' => 'activo',
+                    'created_at' => $ahora,
+                    'updated_at' => $ahora,
+                ];
+            }
+            Votos::insert($lote);
+        });
+
+        return [
+            'ok' => true,
+            'proyecto_id' => $proyecto->id,
+            'proyecto_nombre' => $proyecto->detalle,
+            'id_postulacion_green' => $proyecto->id_postulacion_green,
+            'id_convocatoria_green' => $proyecto->id_convocatoria_green,
+            'cantidad_agregada' => $cantidadSegura,
+        ];
+    }
+
+    /**
+     * 4.1.c. Elimina únicamente los votos marcados como `SIMULACION_PP` (por convocatoria o proyecto).
+     */
+    public function limpiarVotosSimulados(?int $idConvocatoria = null, ?int $idProyecto = null): int
+    {
+        $query = Votos::where('tipo', 'SIMULACION_PP');
+
+        if ($idProyecto) {
+            $query->where('id_proyecto', $idProyecto);
+        } elseif ($idConvocatoria) {
+            $proyectoIds = Proyectos::where('id_convocatoria_green', $idConvocatoria)->pluck('id')->all();
+            if (empty($proyectoIds)) {
+                return 0;
+            }
+            $query->whereIn('id_proyecto', $proyectoIds);
+        }
+
+        return (int) Votos::withoutEvents(fn () => $query->delete());
+    }
+
+    /**
+     * 4.1.d. Devuelve la evidencia del último despacho PUT ejecutado (exitoso o fallido)
+     */
+    public function obtenerUltimoResultadoPut(): ?array
+    {
+        $log = PpIntegracionLog::where('tipo', 'OUTBOUND_RESULTADOS')
+            ->where('metodo', 'PUT')
+            ->with('proyecto:id,detalle,estado_green')
+            ->orderBy('id', 'desc')
+            ->first();
+
+        if (!$log) {
+            return null;
+        }
+
+        $respDecoded = json_decode((string) $log->respuesta_recibida, true);
+
+        return [
+            'log_id' => $log->id,
+            'ok' => in_array((int) $log->http_status, [200, 201], true),
+            'http_status' => $log->http_status,
+            'estado' => $log->estado,
+            'endpoint' => $log->endpoint,
+            'metodo' => $log->metodo,
+            'request_id' => $log->request_id,
+            'id_convocatoria' => $log->id_convocatoria_green,
+            'id_postulacion' => $log->id_postulacion_green,
+            'proyecto_nombre' => $log->proyecto?->detalle,
+            'proyecto_estado_green' => $log->proyecto?->estado_green,
+            'payload_enviado' => $log->payload_enviado,
+            'respuesta_json' => is_array($respDecoded) ? $respDecoded : null,
+            'respuesta_raw' => $log->respuesta_recibida,
+            'ultimo_error' => $log->ultimo_error,
+            'fecha' => $log->created_at?->toIso8601String(),
+        ];
     }
 
     /**
