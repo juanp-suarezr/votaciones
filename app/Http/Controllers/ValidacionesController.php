@@ -21,6 +21,7 @@ use Spatie\Permission\Models\Role;
 use App\Models\User;
 use App\Models\UsuariosBiometricos;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
 use Inertia\Inertia;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
