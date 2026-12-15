@@ -544,7 +544,7 @@
                 Al ejecutar el <code class="bg-gray-100 px-1.5 py-0.5 rounded text-[11px]">PUT /api/v1/pp/votacion/convocatorias/{id}/resultado</code>, el estado del proyecto ganador queda marcado como enviado en VOTA YA.
               </span>
               <span v-else>
-                Vista de solo lectura en producción (las herramientas de simulación y envío manual PUT solo se muestran con <code>APP_PRUEBAS=true</code>).
+                Flujo automático activo: al finalizar el evento y cargar el escrutinio físico, el evento se cierra y el Cron (<code>pp:enviar-ganadores-programados</code>) envía los proyectos ganadores a GREEN tras 5 días de espera.
               </span>
             </p>
           </div>
@@ -622,6 +622,30 @@
                   <PaperAirplaneIcon class="h-3.5 w-3.5" />
                   {{ (conv.ganador_registrado_green || conv.resultado_live_green) ? 'Re-verificar PUT (Idempotente)' : 'Enviar Ganador #1 (PUT)' }}
                 </button>
+              </div>
+            </div>
+
+            <!-- Barra de Estado del Envío Automático por Cron (+5 días tras escrutinio físico) -->
+            <div
+              :class="[
+                'px-4 py-2.5 border-b text-xs flex flex-wrap items-center justify-between gap-2',
+                estadoCronConvocatoria(conv).clase
+              ]"
+            >
+              <div class="flex items-center gap-2 font-semibold">
+                <ClockIcon class="h-4 w-4 shrink-0" />
+                <span>{{ estadoCronConvocatoria(conv).texto }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                <span v-if="conv.evento_estado" class="px-2 py-0.5 rounded bg-white/80 border border-current/20">
+                  Evento: {{ conv.evento_estado }}
+                </span>
+                <span class="px-2 py-0.5 rounded bg-white/80 border border-current/20">
+                  Escrutinio Físico: {{ conv.tiene_escrutinio_fisico ? 'Cargado' : 'Pendiente' }}
+                </span>
+                <span v-if="conv.pp_cierre_escrutinio_at" class="px-2 py-0.5 rounded bg-white/80 border border-current/20">
+                  Cierre: {{ formatearFecha(conv.pp_cierre_escrutinio_at) }}
+                </span>
               </div>
             </div>
 
@@ -1688,6 +1712,52 @@ const guardarHomologacion = (id) => {
   router.put(route('pp-integracion.homologacion.update', id), {
     vota_comuna_id: homologacionEdits.value[id],
   }, { preserveScroll: true });
+};
+
+const estadoCronConvocatoria = (conv) => {
+  const diasEspera = conv.dias_espera_config ?? 5;
+
+  if (conv.pp_ganadores_enviados_at || conv.ganador_registrado_green || conv.resultado_live_green) {
+    const fechaEnvio = conv.pp_ganadores_enviados_at
+      || conv.ganador_registrado_green?.registrado_en
+      || conv.resultado_live_green?.registrado_en;
+    return {
+      clase: 'bg-emerald-50 border-emerald-200 text-emerald-900',
+      texto: fechaEnvio
+        ? `Cron Automático: Ganador confirmado y enviado a GREEN el ${formatearFecha(fechaEnvio)}.`
+        : 'Cron Automático: Ganador ya registrado en GREEN.',
+    };
+  }
+
+  if (conv.pp_envio_ganadores_at) {
+    const objetivo = new Date(conv.pp_envio_ganadores_at);
+    const ahora = new Date();
+    const diffMs = objetivo.getTime() - ahora.getTime();
+
+    if (diffMs <= 0) {
+      return {
+        clase: 'bg-indigo-50 border-indigo-200 text-indigo-900',
+        texto: `Cron Automático: Ventana de ${diasEspera} días cumplida (${formatearFecha(conv.pp_envio_ganadores_at)}). Listo para envío en el próximo ciclo horario del Cron.`,
+      };
+    }
+
+    const totalHoras = Math.ceil(diffMs / (1000 * 60 * 60));
+    const diasRestantes = Math.floor(totalHoras / 24);
+    const horasRestantes = totalHoras % 24;
+    const faltanteTxt = diasRestantes > 0
+      ? `${diasRestantes} día(s) y ${horasRestantes} h`
+      : `${horasRestantes} hora(s)`;
+
+    return {
+      clase: 'bg-amber-50 border-amber-200 text-amber-900',
+      texto: `Cron Automático (+${diasEspera} días): Envío programado para el ${formatearFecha(conv.pp_envio_ganadores_at)} (faltan aprox. ${faltanteTxt}).`,
+    };
+  }
+
+  return {
+    clase: 'bg-slate-50 border-slate-200 text-slate-700',
+    texto: `Cron Automático (+${diasEspera} días): En espera de cierre del evento y carga del escrutinio físico para iniciar la cuenta regresiva.`,
+  };
 };
 
 const formatearFecha = (fechaStr) => {

@@ -43,6 +43,7 @@ return [
         'token' => env('GREEN_PP_TOKEN', '1|hrpLFod7R2ppecAdGgN9d1LntnAn9PMDjRycMR2353377cdd'),
         'webhook_secret' => env('GREEN_PP_WEBHOOK_SECRET', 'secret_pp_2026'),
         'timeout' => env('GREEN_PP_TIMEOUT', 15),
+        'dias_espera_envio' => (int) env('GREEN_PP_DIAS_ESPERA_ENVIO', 5),
     ],
 
 ];

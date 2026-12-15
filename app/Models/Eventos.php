@@ -27,8 +27,17 @@ class Eventos extends Model
         'fecha_inicio',
         'fecha_fin',
         'estado',
+        'pp_cierre_escrutinio_at',
+        'pp_envio_ganadores_at',
+        'pp_ganadores_enviados_at',
         'aviso_inicio_enviado',
 
+    ];
+
+    protected $casts = [
+        'pp_cierre_escrutinio_at' => 'datetime',
+        'pp_envio_ganadores_at' => 'datetime',
+        'pp_ganadores_enviados_at' => 'datetime',
     ];
 
     public function votantes()

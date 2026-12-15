@@ -28,6 +28,7 @@ use App\Models\Proyectos;
 use App\Models\User;
 use App\Models\Votos;
 use App\Models\Votos_fisicos;
+use App\Services\GreenPpService;
 use Carbon\Carbon;
 use Carbon\Traits\Timestamp;
 use Illuminate\Support\Facades\DB;
@@ -419,11 +420,34 @@ class ActaPresencialController extends Controller
                 $duplicado->save();
             }
 
+            // Cerrar el evento de Presupuesto Participativo tras cargar el escrutinio físico
+            // y programar el envío automático de ganadores al software externo tras 5 días (Cron)
+            $infoProgramacionPp = null;
+            $evento = Eventos::find($request->id_evento);
+            if ($evento) {
+                $infoProgramacionPp = app(GreenPpService::class)->registrarCierreYProgramarEnvio(
+                    $evento,
+                    Carbon::now(),
+                    'ESCRUTINIO_FISICO'
+                );
+            }
+
             DB::commit();
+
+            $mensajeExito = 'Acta de votación registrada exitosamente.';
+            if (!empty($infoProgramacionPp['programado']) && !empty($infoProgramacionPp['pp_envio_ganadores_at'])) {
+                $fechaEnvioFmt = Carbon::parse($infoProgramacionPp['pp_envio_ganadores_at'])->format('d/m/Y H:i');
+                $diasEspera = (int) ($infoProgramacionPp['dias_espera'] ?? 5);
+                $mensajeExito .= " Evento cerrado y envío automático de ganadores programado para el {$fechaEnvioFmt} (+{$diasEspera} días).";
+            } elseif (!empty($infoProgramacionPp['cerro_ahora'])) {
+                $mensajeExito .= ' El evento ha sido marcado como Cerrado.';
+            }
+
             return redirect()->back()->with('success', [
-                'message' => 'Acta de votación registrada exitosamente.',
+                'message' => $mensajeExito,
                 'acta_id' => $acta->id,
                 'imagen' => Storage::url($imagePath),
+                'pp_programacion' => $infoProgramacionPp,
             ]);
         } catch (\Exception $e) {
             DB::rollBack();

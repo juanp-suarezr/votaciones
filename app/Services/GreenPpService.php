@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Acta_escrutino;
 use App\Models\Eventos;
 use App\Models\Hash_eventos_hijos;
 use App\Models\Hash_proyectos;
@@ -19,6 +20,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class GreenPpService
@@ -646,14 +648,104 @@ class GreenPpService
     // =========================================================================
 
     /**
+     * 4.0. Registra el cierre efectivo de un evento de Presupuesto Participativo tras la carga del
+     * escrutinio físico (o cierre automático si ya tiene actas físicas) y programa el envío automático
+     * de ganadores por Cron tras los días de espera configurados (por defecto 5 días).
+     */
+    public function registrarCierreYProgramarEnvio(
+        Eventos $evento,
+        ?Carbon $fechaReferencia = null,
+        string $origen = 'ESCRUTINIO_FISICO'
+    ): array {
+        $ahora = $fechaReferencia ? $fechaReferencia->copy() : Carbon::now();
+        $diasEspera = max(0, (int) config('services.green_pp.dias_espera_envio', 5));
+
+        $tieneProyectosGreen = Proyectos::whereNotNull('id_postulacion_green')
+            ->whereHas('hash_proyectos', function ($q) use ($evento) {
+                $q->where('id_evento', $evento->id);
+            })
+            ->exists();
+
+        $esEventoPp = $tieneProyectosGreen
+            || Str::contains((string) $evento->tipos, 'Presupuesto Participativo');
+
+        $fechaFinPasada = !empty($evento->fecha_fin)
+            && Carbon::parse($evento->fecha_fin)->lte($ahora);
+
+        $debeCerrar = $esEventoPp || $fechaFinPasada;
+        $cerroAhora = false;
+
+        if ($debeCerrar && $evento->estado !== 'Cerrado') {
+            $evento->estado = 'Cerrado';
+            $cerroAhora = true;
+        }
+
+        $programado = false;
+        $hasCronCols = Schema::hasColumn('eventos', 'pp_envio_ganadores_at');
+
+        if ($esEventoPp && $hasCronCols && $evento->pp_ganadores_enviados_at === null) {
+            $evento->pp_cierre_escrutinio_at = $ahora;
+            $evento->pp_envio_ganadores_at = $ahora->copy()->addDays($diasEspera);
+            $programado = true;
+        }
+
+        if ($cerroAhora || $programado) {
+            $evento->save();
+        }
+
+        if ($programado && $tieneProyectosGreen) {
+            $this->registrarLog([
+                'tipo' => 'CRON_PROGRAMACION',
+                'id_evento_vota' => $evento->id,
+                'endpoint' => 'cron:pp:enviar-ganadores-programados',
+                'metodo' => 'SCHEDULE',
+                'payload_enviado' => [
+                    'origen' => $origen,
+                    'evento_id' => $evento->id,
+                    'evento_nombre' => $evento->nombre,
+                    'dias_espera' => $diasEspera,
+                    'cierre_escrutinio_at' => $evento->pp_cierre_escrutinio_at?->toIso8601String(),
+                    'envio_ganadores_at' => $evento->pp_envio_ganadores_at?->toIso8601String(),
+                ],
+                'respuesta_recibida' => "Envío automático programado para {$evento->pp_envio_ganadores_at?->format('Y-m-d H:i:s')} (+{$diasEspera} días).",
+                'http_status' => 200,
+                'estado' => 'PENDIENTE',
+                'proximo_reintento_at' => $evento->pp_envio_ganadores_at,
+            ]);
+        }
+
+        return [
+            'es_evento_pp' => $esEventoPp,
+            'tiene_proyectos_green' => $tieneProyectosGreen,
+            'evento_cerrado' => $evento->estado === 'Cerrado',
+            'cerro_ahora' => $cerroAhora,
+            'programado' => $programado,
+            'dias_espera' => $diasEspera,
+            'pp_cierre_escrutinio_at' => $hasCronCols ? $evento->pp_cierre_escrutinio_at?->toIso8601String() : null,
+            'pp_envio_ganadores_at' => $hasCronCols ? $evento->pp_envio_ganadores_at?->toIso8601String() : null,
+        ];
+    }
+
+    /**
      * 4.1. Calcula el escrutinio consolidado (votos virtuales + votos físicos) por convocatoria GREEN
      * para identificar el único proyecto ganador de cada convocatoria.
+     *
+     * @param int|null  $idEventoVigencia Filtra por una vigencia (evento hijo) específica.
+     * @param bool|null $incluirSimulados Si es false, excluye votos SIMULACION_PP (usado siempre por el Cron productivo).
      */
-    public function calcularEscrutinioPorConvocatoria(?int $idEventoVigencia = null): array
+    public function calcularEscrutinioPorConvocatoria(?int $idEventoVigencia = null, ?bool $incluirSimulados = null): array
     {
+        $contarSimulados = $incluirSimulados ?? (bool) config('app.pruebas', false);
+        $hasCronCols = Schema::hasColumn('eventos', 'pp_envio_ganadores_at');
+        $diasEsperaConfig = max(0, (int) config('services.green_pp.dias_espera_envio', 5));
+
+        $eventoSelect = $hasCronCols
+            ? 'id,nombre,estado,fecha_fin,pp_cierre_escrutinio_at,pp_envio_ganadores_at,pp_ganadores_enviados_at'
+            : 'id,nombre,estado,fecha_fin';
+
         $query = Proyectos::whereNotNull('id_postulacion_green')
             ->whereNotNull('id_convocatoria_green')
-            ->with(['parametroDetalle:id,detalle', 'hash_proyectos.evento:id,nombre,estado']);
+            ->with(['parametroDetalle:id,detalle', "hash_proyectos.evento:{$eventoSelect}"]);
 
         if ($idEventoVigencia) {
             $query->whereHas('hash_proyectos', function ($q) use ($idEventoVigencia) {
@@ -680,13 +772,16 @@ class GreenPpService
         $votosVirtuales = $votosVirtualesQuery->groupBy('id_proyecto')->pluck('total', 'id_proyecto');
 
         // Conteo votos simulados de pruebas por proyecto (tipo = 'SIMULACION_PP')
-        $votosSimuladosQuery = Votos::whereIn('id_proyecto', $proyectoIds)
-            ->where('tipo', 'SIMULACION_PP')
-            ->select('id_proyecto', DB::raw('COUNT(*) as total'));
-        if ($idEventoVigencia) {
-            $votosSimuladosQuery->where('id_eventos', $idEventoVigencia);
+        $votosSimulados = collect();
+        if ($contarSimulados) {
+            $votosSimuladosQuery = Votos::whereIn('id_proyecto', $proyectoIds)
+                ->where('tipo', 'SIMULACION_PP')
+                ->select('id_proyecto', DB::raw('COUNT(*) as total'));
+            if ($idEventoVigencia) {
+                $votosSimuladosQuery->where('id_eventos', $idEventoVigencia);
+            }
+            $votosSimulados = $votosSimuladosQuery->groupBy('id_proyecto')->pluck('total', 'id_proyecto');
         }
-        $votosSimulados = $votosSimuladosQuery->groupBy('id_proyecto')->pluck('total', 'id_proyecto');
 
         // Conteo votos físicos por proyecto (sumando actas de escrutinio físico)
         $votosFisicosQuery = Votos_fisicos::join('acta_escrutino', 'votos_fisicos.id_acta', '=', 'acta_escrutino.id')
@@ -696,6 +791,19 @@ class GreenPpService
             $votosFisicosQuery->where('acta_escrutino.id_evento', $idEventoVigencia);
         }
         $votosFisicos = $votosFisicosQuery->groupBy('votos_fisicos.id_proyecto')->pluck('total', 'id_proyecto');
+
+        // Verificar qué eventos ya cuentan con al menos un acta de escrutinio físico cargada
+        $eventoIds = $proyectos->flatMap(fn ($p) => $p->hash_proyectos->pluck('id_evento'))->filter()->unique()->values()->all();
+        $eventosConFisico = !empty($eventoIds)
+            ? Acta_escrutino::whereIn('id_evento', $eventoIds)
+                ->where(function ($q) {
+                    $q->whereNull('tipo')->orWhere('tipo', '!=', 'virtual');
+                })
+                ->distinct()
+                ->pluck('id_evento')
+                ->flip()
+                ->all()
+            : [];
 
         // Cargar metadatos desde pp_proyectos_temp para enriquecer convocatoria
         $temps = PpProyectoTemp::whereIn('id_postulacion_green', $proyectos->pluck('id_postulacion_green')->all())
@@ -707,20 +815,31 @@ class GreenPpService
         foreach ($proyectos as $p) {
             $convId = (int)$p->id_convocatoria_green;
             $temp = $temps->get($p->id_postulacion_green);
-            $evRel = $p->hash_proyectos->first();
+            $evRel = $idEventoVigencia
+                ? ($p->hash_proyectos->firstWhere('id_evento', $idEventoVigencia) ?? $p->hash_proyectos->first())
+                : $p->hash_proyectos->first();
+            $evObj = $evRel?->evento;
 
             $virt = (int)($votosVirtuales[$p->id] ?? 0);
-            $sim = (int)($votosSimulados[$p->id] ?? 0);
+            $sim = $contarSimulados ? (int)($votosSimulados[$p->id] ?? 0) : 0;
             $fis = (int)($votosFisicos[$p->id] ?? 0);
             $total = $virt + $fis + $sim;
 
             if (!isset($agrupado[$convId])) {
+                $idEvVig = $evObj?->id ?: ($temp?->id_evento_vigencia ?: $evRel?->id_evento);
                 $agrupado[$convId] = [
                     'id_convocatoria_green' => $convId,
                     'convocatoria_nombre' => $temp?->convocatoria_nombre ?: "Convocatoria #{$convId}",
                     'convocatoria_estado' => $temp?->convocatoria_estado ?: 'DESCONOCIDO',
-                    'id_evento_vigencia' => $temp?->id_evento_vigencia ?: $evRel?->id_evento,
-                    'evento_vigencia_nombre' => $evRel?->evento?->nombre ?: 'Sin evento',
+                    'id_evento_vigencia' => $idEvVig,
+                    'evento_vigencia_nombre' => $evObj?->nombre ?: 'Sin evento',
+                    'evento_estado' => $evObj?->estado ?: null,
+                    'evento_fecha_fin' => $evObj?->fecha_fin ? Carbon::parse($evObj->fecha_fin)->toIso8601String() : null,
+                    'tiene_escrutinio_fisico' => $idEvVig ? isset($eventosConFisico[$idEvVig]) : false,
+                    'pp_cierre_escrutinio_at' => $hasCronCols ? $evObj?->pp_cierre_escrutinio_at?->toIso8601String() : null,
+                    'pp_envio_ganadores_at' => $hasCronCols ? $evObj?->pp_envio_ganadores_at?->toIso8601String() : null,
+                    'pp_ganadores_enviados_at' => $hasCronCols ? $evObj?->pp_ganadores_enviados_at?->toIso8601String() : null,
+                    'dias_espera_config' => $diasEsperaConfig,
                     'ganador_registrado_green' => null,
                     'proyectos' => [],
                 ];

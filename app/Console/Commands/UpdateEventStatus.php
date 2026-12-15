@@ -13,6 +13,7 @@ use Illuminate\Console\Command;
 use App\Models\Eventos;
 use App\Models\Hash_votantes;
 use App\Models\ParametrosDetalle;
+use App\Services\GreenPpService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -154,6 +155,22 @@ class UpdateEventStatus extends Command
 
 
                     $acta_escrutinio->save();
+                }
+
+                // Si el evento ya cuenta con al menos un acta de escrutinio físico cargada,
+                // iniciar inmediatamente la ventana de 5 días para el envío automático de ganadores por Cron
+                $tieneEscrutinioFisico = Acta_escrutino::where('id_evento', $event->id)
+                    ->where(function ($q) {
+                        $q->whereNull('tipo')->orWhere('tipo', '!=', 'virtual');
+                    })
+                    ->exists();
+
+                if ($tieneEscrutinioFisico) {
+                    app(GreenPpService::class)->registrarCierreYProgramarEnvio(
+                        $event,
+                        $now,
+                        'CIERRE_AUTOMATICO_CON_FISICO'
+                    );
                 }
             }
 

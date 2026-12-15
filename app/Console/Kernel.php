@@ -30,6 +30,12 @@ class Kernel extends ConsoleKernel
         // $schedule->command('events:update-status')->dailyAt('08:00')->sendOutputTo(storage_path('logs/events-status.log'));
         $schedule->command('password_resets:clean')->daily();
         $schedule->command('rutas:actualizar-estado')->daily();
+
+        // Envío automático de proyectos ganadores de Presupuesto Participativo (+5 días tras cierre y escrutinio físico)
+        $schedule->command('pp:enviar-ganadores-programados')
+            ->hourly()
+            ->withoutOverlapping()
+            ->appendOutputTo(storage_path('logs/pp-envio-ganadores.log'));
         
     }
 
